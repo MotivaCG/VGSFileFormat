@@ -721,7 +721,7 @@ and the licence. In Qt Creator it is a Custom Process Step under Deploy (Command
 -BuildDir "%{buildDir}"`, Working directory the editor folder).
 
 `installer/VGSEditor_InnoSetup.iss` (Inno Setup 6) packages that folder into
-`installer/Output/VGSEditorInstaller_<version>.exe`: Program Files install, Start menu and
+the repository's `installers/VGSEditorInstaller_<version>.exe`: Program Files install, Start menu and
 optional desktop shortcut, `.vgsproj` opening in the editor, the licence shown before
 installing. Updates replace the built-in presets; the user's own stay in their AppData.
 

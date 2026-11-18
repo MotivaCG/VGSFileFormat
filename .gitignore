@@ -1,3 +1,6 @@
+# Installers: what Inno Setup makes of the editor, the viewer and the PGS editor.
+/installers/
+
 # Build trees. Each toolchain gets its own, and each installs into INSTALL inside itself.
 build*/
 

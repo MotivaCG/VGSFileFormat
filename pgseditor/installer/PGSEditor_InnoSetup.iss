@@ -43,7 +43,8 @@
 #ifndef MyAppPathToInclude
   #define MyAppPathToInclude AddBackslash(SourcePath) + "..\build\Desktop_Qt_6_8_0_MSVC2022_64bit-Release\deploy"
 #endif
-#define MyAppOutputPath AddBackslash(SourcePath) + "Output"
+; Every installer goes to the repository's installers folder.
+#define MyAppOutputPath AddBackslash(SourcePath) + "..\..\installers"
 #define MyAppInstallerFile "PGSEditorInstaller_" + MyAppVersion
 
 #define MyAppPublisher "VGS"

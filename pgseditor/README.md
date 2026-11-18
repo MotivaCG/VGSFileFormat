@@ -197,6 +197,6 @@ For Qt Creator's Custom Process Step under Deploy, use `powershell.exe` and:
 Compile `installer/PGSEditor_InnoSetup.iss` with Inno Setup 6 after deployment. It takes the
 qmake Release deploy folder by default; for a CMake build pass
 `/DMyAppPathToInclude=<pgseditor>\build\cmake-msvc\deploy`. It writes
-`installer/Output/PGSEditorInstaller_<version>.exe` with its parts (`-1.bin`, …) beside it:
+the repository's `installers/PGSEditorInstaller_<version>.exe` with its parts (`-1.bin`, …) beside it:
 gs2mesh's libraries make it larger than one file may be. It offers to open `.pgsproj`
 files and adds the editor to *Open with* for `.ply`.

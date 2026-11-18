@@ -11,4 +11,3 @@ qrc_*.cpp
 
 build/
 release/
-installer/Output/

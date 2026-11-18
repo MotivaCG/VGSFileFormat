@@ -49,7 +49,8 @@
 #ifndef MyAppPathToInclude
   #define MyAppPathToInclude AddBackslash(SourcePath) + "..\deploy"
 #endif
-#define MyAppOutputPath AddBackslash(SourcePath) + "Output"
+; Every installer goes to the repository's installers folder.
+#define MyAppOutputPath AddBackslash(SourcePath) + "..\..\installers"
 #define MyAppInstallerFile "VGSEditorInstaller_" + MyAppVersion
 
 #define MyAppPublisher "VGS"

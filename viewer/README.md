@@ -56,7 +56,7 @@ For Qt Creator's Custom Process Step under Deploy, use `powershell.exe` and:
 
 Compile `installer/VGSViewer_InnoSetup.iss` with Inno Setup 6 after deployment.
 It uses that qmake Release deploy directory by default and writes
-`installer/Output/VGSViewerInstaller_<version>.exe`. To package a CMake build:
+the repository's `installers/VGSViewerInstaller_<version>.exe`. To package a CMake build:
 
 ```powershell
 .\deploy.ps1 -BuildDir build/cmake-msvc
