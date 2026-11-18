@@ -686,7 +686,7 @@ bool PgsWindow::openFile(const QString &path) {
 
 bool PgsWindow::openPly(const QString &path) {
     inspectingFile_=false;
-    if (gs2mesh_->running()) {QMessageBox::warning(this,tr("PGS Editor"),tr("Wait for the mesh to be made, or cancel it."));return false;}
+    if (meshJob()) {QMessageBox::warning(this,tr("PGS Editor"),tr("Wait for the mesh to be made, or cancel it."));return false;}
     QApplication::setOverrideCursor(Qt::WaitCursor);
     try {
         PgsCapture loaded=PgsCapture::load(path);
@@ -701,7 +701,12 @@ bool PgsWindow::openPly(const QString &path) {
     QString how;
     if (capture_->normals==NormalsSource::None) {viewport_->setBusyText(tr("Estimating normals…"));capture_->estimateNormals(&how);viewport_->setBusyText({});project_.estimatedNormals=true;}
     QApplication::restoreOverrideCursor();
-    selected_=-1;mesh_.reset();meshCache_.clear();albedoCache_.clear();meshLevel_=0;sculpt_.reset();setSculptTool(Navigate);viewport_->setMesh(nullptr);showMesh_=false;viewport_->setDrawMesh(false);viewport_->setDrawSplats(true);viewport_->setGizmoTarget(std::nullopt);viewport_->setTransformMode(TransformMode::None);
+    // Nothing of the capture before stays: its mesh, its edit, its gs2mesh run, the panel's values.
+    selected_=-1;mesh_.reset();meshCache_.clear();albedoCache_.clear();meshLevel_=0;
+    strokeLive_=false;sculpt_.reset();sculptSaved_=0;cloneSourceSet_=cloneOffsetSet_=false;setSculptTool(Navigate);
+    viewport_->setMesh(nullptr);showMesh_=false;viewport_->setDrawMesh(false);viewport_->setDrawSplats(true);viewport_->setGizmoTarget(std::nullopt);viewport_->setTransformMode(TransformMode::None);
+    meshLog_.clear();meshError_.clear();meshStageName_.clear();meshStageText_.clear();lodsJob_=false;quietMesh_=false;inspectedName_.clear();
+    {QSignalBlocker b(selfIllumination_);selfIllumination_->setValue(int(std::lround(project_.selfIllumination*100)));selfValue_->setText(QStringLiteral("%1%").arg(selfIllumination_->value()));}
     viewport_->setFrame(capture_->renderFrame());viewport_->fit(capture_->minimum,capture_->maximum);
     project_.camera=viewport_->camera();
     // Two coloured rim lights, off, ready to switch on.
@@ -769,7 +774,7 @@ void PgsWindow::closeEvent(QCloseEvent *event) {
 PgsMeshQueue *PgsWindow::meshQueue() {
     if (!queue_) {
         queue_=new PgsMeshQueue(gs2mesh_,[this] {return capture_ ? capture_->path : QString();},this);
-        connect(queue_,&PgsMeshQueue::openRequested,this,[this](QString path) {if (!gs2mesh_->running() && maybeSave()) openProject(path);});
+        connect(queue_,&PgsMeshQueue::openRequested,this,[this](QString path) {if (!meshJob() && maybeSave()) openProject(path);});
         connect(queue_,&PgsMeshQueue::runningChanged,this,[this] {syncMesh();});
     }
     return queue_;
@@ -873,6 +878,7 @@ void PgsWindow::fineNormals(QString *note) {
     QEventLoop wait;
     QThread *worker=QThread::create([&estimate,capture] {estimate=capture->computeNormals(PgsCapture::SurroundingViews,true);});
     connect(worker,&QThread::finished,&wait,&QEventLoop::quit);
+    const QScopedValueRollback<int> busy(waiting_,waiting_+1);
     worker->start();wait.exec(QEventLoop::ExcludeUserInputEvents);
     worker->wait();delete worker;
     capture_->applyNormals(std::move(estimate),note);
@@ -1100,7 +1106,7 @@ bool PgsWindow::meshDialog() {
 }
 
 void PgsWindow::generateMesh() {
-    if (!capture_ || gs2mesh_->running() || queueBusy(tr("Generate mesh"))) return;
+    if (!capture_ || meshJob() || queueBusy(tr("Generate mesh"))) return;
     QString why;if (!Gs2Mesh::available(&why)) {QMessageBox::warning(this,tr("Generate mesh"),tr("gs2mesh is not available:\n\n%1").arg(why));return;}
     if ((!project_.meshEdited.isEmpty() || sculptDirty()) &&
         QMessageBox::question(this,tr("Generate mesh"),tr("The mesh was edited by hand. A new one replaces it, and the edits are lost. Generate it?"))!=QMessageBox::Yes) return;
@@ -1110,7 +1116,7 @@ void PgsWindow::generateMesh() {
 }
 
 bool PgsWindow::startMesh() {
-    if (!capture_ || gs2mesh_->running() || queueBusy(tr("Generate mesh"))) return false;
+    if (!capture_ || meshJob() || queueBusy(tr("Generate mesh"))) return false;
     // The mesh is made on the capture as it will be kept: with our fine normals.
     if (!project_.fineNormals) estimateNormals();
     Gs2Mesh::Job job;job.ply=capture_->path;job.outputDir=meshFolder();job.name=QFileInfo(capture_->path).completeBaseName();job.settings=project_.mesh;
@@ -1130,7 +1136,7 @@ bool PgsWindow::startMesh() {
 }
 
 void PgsWindow::generateLods() {
-    if (!capture_ || gs2mesh_->running() || project_.meshObjs().isEmpty() || queueBusy(tr("Generate LODs"))) return;
+    if (!capture_ || meshJob() || project_.meshObjs().isEmpty() || queueBusy(tr("Generate LODs"))) return;
     QDialog dialog(this);dialog.setWindowTitle(tr("Generate LODs"));auto *layout=new QVBoxLayout(&dialog);auto *form=new QFormLayout;
     QStringList current;for (int l:project_.mesh.lods) current << QString::number(l);
     auto *lods=new QComboBox;lods->setObjectName("lodsChoice");
@@ -1151,7 +1157,7 @@ void PgsWindow::generateLods() {
 
 bool PgsWindow::startLods() {
     const QStringList objs=project_.meshObjs();
-    if (!capture_ || gs2mesh_->running() || objs.isEmpty() || project_.mesh.lods.isEmpty() || queueBusy(tr("Generate LODs"))) return false;
+    if (!capture_ || meshJob() || objs.isEmpty() || project_.mesh.lods.isEmpty() || queueBusy(tr("Generate LODs"))) return false;
     const QFileInfo generated(project_.generatedObj());
     QString dense=generated.absolutePath()+"/"+generated.completeBaseName()+"_dense.ply";
     for (const auto &f:project_.meshFiles) if (f.endsWith("_dense.ply",Qt::CaseInsensitive)) dense=f;
@@ -1180,6 +1186,7 @@ bool PgsWindow::startLods() {
                 } catch (const std::exception &e) {error=QString::fromUtf8(e.what());}
             });
             connect(worker,&QThread::finished,&wait,&QEventLoop::quit);
+            const QScopedValueRollback<int> busy(waiting_,waiting_+1);
             worker->start();wait.exec(QEventLoop::ExcludeUserInputEvents);worker->wait();delete worker;
         }
         if (!error.isEmpty()) {QMessageBox::warning(this,tr("Generate LODs"),tr("Cannot move the dense surface as the mesh:\n\n%1").arg(error));return false;}

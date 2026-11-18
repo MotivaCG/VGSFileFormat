@@ -11,6 +11,7 @@
 #include <QVector>
 #include <atomic>
 #include <memory>
+#include <mutex>
 
 // What gs2mesh is asked to make (gs2mesh.h, gs2m_config): its defaults, as its own sample runs.
 struct MeshSettings {
@@ -76,7 +77,15 @@ signals:
 private:
     struct Library;
     static std::shared_ptr<Library> library(QString *why);
+    // running_: a job is under way, false again before finished() is sent, so its handlers see
+    // the runner idle. threads_: job threads not yet gone (they still send finished()); the
+    // destructor waits for them.
     std::atomic<bool> running_{false};
-    std::atomic<void *> context_{nullptr};
+    std::atomic<int> threads_{0};
+    // The running job's gs2mesh context, under contextMutex_: cancel() never reaches one being
+    // destroyed. cancelled_: Cancel came before the context existed.
+    std::mutex contextMutex_;
+    void *context_ = nullptr;
+    bool cancelled_ = false;
     std::shared_ptr<Library> lib_;
 };

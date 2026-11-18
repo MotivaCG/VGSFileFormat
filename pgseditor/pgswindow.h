@@ -213,6 +213,12 @@ private:
     QMenu *recent_;
     bool syncing_ = false;
     bool meshBusy_ = false;
+    // Inside a wait for a worker thread (fine normals, edits moved to the dense surface): the event
+    // loop still runs, and nothing it delivers may change the capture or the mesh the worker reads.
+    int waiting_ = 0;
+    // The editor's gs2mesh job, until its end has been taken in (meshBusy_ falls in that handler,
+    // after the runner is already idle): no other capture, mesh or LODs before then.
+    bool meshJob() const { return gs2mesh_->running() || meshBusy_; }
     QAction *lightIconsAction_ = nullptr;
     QList<QAction *> busyActions_;
     double lightTime_ = 0, turnFrom_ = 0;

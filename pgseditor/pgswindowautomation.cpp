@@ -83,6 +83,7 @@ QJsonObject PgsWindow::automation(const QString &method,const QJsonObject &a) {
     auto idle=[&] {if (running) refuse("gs2mesh is working: wait for it (get_state) or cancel it.");};
     auto loaded=[&] {if (!capture_) refuse("No capture is open: open a .ply or a .pgsproj first.");};
     if (method=="state") return automationState();
+    if (waiting_ && method!="log") refuse("The editor is busy (estimating normals, or preparing LODs): try again in a moment.");
     if (method=="log") {
         const int last=integer(a,"last",1,5000,80);
         QJsonArray lines;

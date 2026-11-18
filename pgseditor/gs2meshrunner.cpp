@@ -138,11 +138,13 @@ Gs2Mesh::Gs2Mesh(QObject *parent) : QObject(parent) {}
 Gs2Mesh::~Gs2Mesh() {
     cancel();
     // The job's thread holds this object: it must end first.
-    while (running_) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    while (threads_) std::this_thread::sleep_for(std::chrono::milliseconds(20));
 }
 
 void Gs2Mesh::cancel() {
-    if (auto *ctx=static_cast<gs2m_context *>(context_.load()); ctx && lib_) lib_->cancel(ctx);
+    std::lock_guard lock(contextMutex_);
+    if (context_ && lib_) lib_->cancel(static_cast<gs2m_context *>(context_));
+    else if (running_) cancelled_=true;
 }
 
 bool Gs2Mesh::start(const Job &job) {
@@ -150,7 +152,8 @@ bool Gs2Mesh::start(const Job &job) {
     QString why;lib_=library(&why);
     if (!lib_) {emit finished(false,why,{});return false;}
     if (!job.lodsFrom.isEmpty() && !lib_->runLods) {emit finished(false,QStringLiteral("This gs2mesh cannot make LODs of a mesh made before."),{});return false;}
-    running_=true;
+    {std::lock_guard lock(contextMutex_);cancelled_=false;}
+    running_=true;++threads_;
     std::thread([this,job,lib=lib_] {
         // Strings the configuration points to live here until the run is over.
         const QByteArray ply=job.ply.toUtf8(),out=job.outputDir.toUtf8(),name=job.name.toUtf8(),sparse=job.sparse.toUtf8(),images=job.images.toUtf8();
@@ -180,19 +183,23 @@ bool Gs2Mesh::start(const Job &job) {
             emit static_cast<Feed *>(user)->self->logged(int(level),QString::fromUtf8(message));
         };
         gs2m_context *ctx=lib->create(&c,onProgress,onLog,&feed);
-        // running_ falls only after the last signal: the destructor waits for it.
-        if (!ctx) {emit finished(false,QStringLiteral("gs2mesh refused the job (out of memory, or another version)."),{});running_=false;return;}
-        context_=ctx;
+        // threads_ falls only after the last signal: the destructor waits for it.
+        if (!ctx) {running_=false;emit finished(false,QStringLiteral("gs2mesh refused the job (out of memory, or another version)."),{});--threads_;return;}
+        {
+            std::lock_guard lock(contextMutex_);context_=ctx;
+            if (cancelled_) lib->cancel(ctx);
+        }
         const gs2m_status status=lodsFrom.isEmpty() ? lib->run(ctx)
             : job.rebakeMain && lib->runLodsEx ? lib->runLodsEx(ctx,lodsFrom.constData(),lodsDense.constData(),GS2M_LODS_REBAKE_MAIN)
             : lib->runLods(ctx,lodsFrom.constData(),lodsDense.constData());
-        context_=nullptr;
+        {std::lock_guard lock(contextMutex_);context_=nullptr;}
         QStringList files;QString error;
         if (status==GS2M_OK) for (int i=0;;++i) {const char *file=lib->outputFile(ctx,i);if (!file) break;files << QString::fromUtf8(file);}
         else error=status==GS2M_CANCELLED ? QStringLiteral("Cancelled.") : QString::fromUtf8(lib->lastError(ctx));
         lib->destroy(ctx);
-        emit finished(status==GS2M_OK,error,files);
         running_=false;
+        emit finished(status==GS2M_OK,error,files);
+        --threads_;
     }).detach();
     return true;
 }
