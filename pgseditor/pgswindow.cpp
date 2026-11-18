@@ -374,12 +374,22 @@ PgsWindow::PgsWindow() : gs2mesh_(new Gs2Mesh(this)), turnTimer_(new QTimer(this
     // gs2mesh's progress and its end.
     // The bar, the stage and what gs2mesh said last: a long step (TensorRT building its engine
     // the first time, some twenty minutes) then reads as work, not as a hang.
-    connect(gs2mesh_,&Gs2Mesh::progress,this,[this](QString stage,double stageProgress,double total) {
+    // A step with no news for a while (TensorRT building its engine is twenty minutes of silence)
+    // shows how long it has been at it, so a slow step and a hung one can be told apart.
+    auto stageText=[this](const QString &text) {meshStageText_=text;meshStage_->setText(text);};
+    auto *stageClock=new QTimer(this);stageClock->setInterval(1000);stageClock->start();
+    connect(stageClock,&QTimer::timeout,this,[this] {
+        if (!gs2mesh_->running() || meshStageText_.isEmpty() || meshStageClock_.elapsed()<10000) return;
+        const qint64 s=meshStageClock_.elapsed()/1000;
+        meshStage_->setText(QStringLiteral("%1 (%2:%3)").arg(meshStageText_).arg(s/60).arg(s%60,2,10,QLatin1Char('0')));
+    });
+    connect(gs2mesh_,&Gs2Mesh::progress,this,[this,stageText](QString stage,double stageProgress,double total) {
+        meshStageClock_.restart();
         meshProgress_->setValue(int(1000*(lodsJob_ ? (stage==QLatin1String("lods") ? stageProgress : 0.0) : total)));
-        if (stage!=meshStageName_) {meshStageName_=stage;meshStage_->setText(tr("gs2mesh: %1").arg(stage));}});
-    connect(gs2mesh_,&Gs2Mesh::logged,this,[this](int level,QString message) {
+        if (stage!=meshStageName_) {meshStageName_=stage;stageText(tr("gs2mesh: %1").arg(stage));}});
+    connect(gs2mesh_,&Gs2Mesh::logged,this,[this,stageText](int level,QString message) {
         static const char *tags[]={"debug","info","warning","error"};meshLog_ << QStringLiteral("[%1] %2").arg(tags[std::clamp(level,0,3)],message);
-        if (level>=1) {statusBar()->showMessage(message,5000);meshStage_->setText(tr("gs2mesh: %1").arg(message));}});
+        if (level>=1) {meshStageClock_.restart();statusBar()->showMessage(message,5000);stageText(tr("gs2mesh: %1").arg(message));}});
     connect(gs2mesh_,&Gs2Mesh::finished,this,[this](bool ok,QString error,QStringList files) {
         const bool lods=lodsJob_;lodsJob_=false;
         if (ok && lods) {
@@ -1112,7 +1122,7 @@ bool PgsWindow::startMesh() {
         Gs2Mesh::usePhotoModels(job);
     }
     if (!QDir().mkpath(job.outputDir)) {QMessageBox::warning(this,tr("Generate mesh"),tr("Cannot create %1.").arg(QDir::toNativeSeparators(job.outputDir)));return false;}
-    meshLog_.clear();meshProgress_->setValue(0);meshStage_->setText(tr("Starting gs2mesh…"));
+    meshLog_.clear();meshProgress_->setValue(0);meshStageName_.clear();meshStageText_=tr("Starting gs2mesh…");meshStage_->setText(meshStageText_);meshStageClock_.start();
     lodsJob_=false;
     const bool started=gs2mesh_->start(job);
     if (started) setMeshBusy(true);
@@ -1178,7 +1188,7 @@ bool PgsWindow::startLods() {
     const QFileInfo main(edited ? project_.meshEdited : objs.first());
     Gs2Mesh::Job job;job.ply=capture_->path;job.outputDir=main.absolutePath();job.name=main.completeBaseName();job.settings=project_.mesh;
     job.lodsFrom=main.absoluteFilePath();job.lodsDense=dense;job.rebakeMain=edited && Gs2Mesh::rebakesMain();
-    meshLog_.clear();meshProgress_->setValue(0);meshStage_->setText(tr("Starting gs2mesh…"));
+    meshLog_.clear();meshProgress_->setValue(0);meshStageName_.clear();meshStageText_=tr("Starting gs2mesh…");meshStage_->setText(meshStageText_);meshStageClock_.start();
     lodsJob_=true;
     const bool started=gs2mesh_->start(job);
     if (started) setMeshBusy(true);else lodsJob_=false;

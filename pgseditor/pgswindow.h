@@ -184,6 +184,9 @@ private:
     Gs2Mesh *gs2mesh_;
     QStringList meshLog_;
     QString meshStageName_;
+    // What the stage line says and since when: a step quiet for long shows its time running.
+    QString meshStageText_;
+    QElapsedTimer meshStageClock_;
     std::shared_ptr<const Viewport::ViewMesh> mesh_;
     // Panel
     QLabel *captureInfo_, *normalsInfo_, *photosInfo_, *meshInfo_, *meshStage_, *selfValue_;
