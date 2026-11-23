@@ -159,7 +159,9 @@ inline bool declaresLayer(const Header &h, uint32_t id) {
   return false;
 }
 inline uint32_t layer(uint32_t id) {
-  return id == ShStaticBook || id == ShStaticIndices       ? 1
+  return id == ShStaticBook || id == ShStaticIndices || id == TrackShnBook ||
+                 id == TrackShPalette || id == TrackShLabels
+             ? 1
          : id == ShTemporalBook || id == ShTemporalIndices ? 2
                                                            : 0;
 }

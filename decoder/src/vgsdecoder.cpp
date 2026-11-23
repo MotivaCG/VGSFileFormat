@@ -647,6 +647,8 @@ bool Capture::isUncompressed() const {
   return true;
 }
 
+bool Capture::isLossy() const { return state->header.encoding == 3; }
+
 uint64_t Capture::fileSize() const { return state->header.fileSize; }
 uint64_t Capture::frameCount() const { return state->header.frameCount; }
 

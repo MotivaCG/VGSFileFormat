@@ -813,6 +813,8 @@ ExportResult exportCaptureFile(const Project &projectAsGiven,const QString &dest
         const auto original=vgs::readHeader(structural.data(),structural.size());header.timeNumerator=original.timeNumerator;header.timeDenominator=original.timeDenominator;
         if (mintOutput && vgs::declaresMotion(original)) throw std::runtime_error("This capture moves as a whole, and MINT cannot store that motion. Export to .vgs instead.");
         header.motionType=original.motionType;header.movingSpeed=original.movingSpeed;sourceHeader=original;
+        // A lossy source has no native blocks to edit (bones and tracks, not trajectories).
+        if (original.encoding==3 && native) {native=false;result.notes << QStringLiteral("The source is lossy (bones and tracks), so the export is sampled frame by frame.");}
         for (const auto &extra : original.extras) {
             // A new thumbnail replaces the source's; the audio is kept whole (startTick places it)
             // unless an Audio modifier brings a file instead.
@@ -1182,8 +1184,18 @@ ExportResult exportCaptureFile(const Project &projectAsGiven,const QString &dest
     // sets `cancelled`): otherwise each would finish its chunk - minutes of Fine normals - before
     // the encoder could stop waiting for it.
     auto encodingProgress=[&](int done,int total) {writing=done>=int(header.chunks.size());currentPercent=total ? 85*done/total : 0;reportHere(QStringLiteral("Encoding capture"));return true;};
+    // Lossy: each chunk the provider prepares is refitted as bones and tracks (FORMAT.md,
+    // encoding 3). A sampled export's chunks hold one frame each, nothing to fit motion to.
+    vgs::ChunkProvider encoded=provider;
+    if (s.lossy && !mintOutput) {
+        if (!native) throw std::runtime_error("A lossy .vgs is fitted to the source's own blocks, and this export is sampled frame by frame (see why in a lossless export's notes). Save it lossless.");
+        header.encoding=3;header.maxChunkSplatRecords=header.maxSplatsPerFrame=0;
+        vgs::LossyOptions fit;fit.threads=options.threadSafeProvider ? 2u : 0u;
+        encoded=[&provider,degree,fit](size_t index) {return vgs::lossyChunk(provider(index),uint32_t(degree),fit);};
+        result.notes << QStringLiteral("Saved lossy: bones and tracks fitted to every chunk.");
+    }
     if (mintOutput) writeMintSequence(header,provider,sink,encodingProgress,mintAudio);
-    else vgs::encodeSequence(header,provider,sink,options,encodingProgress);
+    else vgs::encodeSequence(header,encoded,sink,options,encodingProgress);
     for (const auto &entry : chunkStatistics) {
         result.kept+=entry.second.kept;result.removed+=entry.second.removed;result.notes << entry.second.notes;
     }

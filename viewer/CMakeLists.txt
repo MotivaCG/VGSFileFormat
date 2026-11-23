@@ -27,6 +27,7 @@ add_library(viewer_decoder STATIC
     ${VGS_ROOT}/decoder/src/vgsdecoder.cpp
     ${VGS_ROOT}/core/src/vgscontainer.cpp
     ${VGS_ROOT}/core/src/vgsframe.cpp
+    ${VGS_ROOT}/core/src/vgstracks.cpp
     ${VGS_ROOT}/core/src/mgscodec.cpp
     ${VGS_ROOT}/core/crypto/vgscrypto.cpp
     ${VGS_ROOT}/core/crypto/tweetnacl.c)

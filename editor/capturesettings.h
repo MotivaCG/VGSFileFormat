@@ -20,6 +20,9 @@ struct CaptureSettings {
     // header tells readers. Chosen whenever a .vgs is saved (Export capture, export tasks, the
     // command line, the MCP), and kept in the task or project that export is made from.
     bool uncompressed = false,despill = false,recoverSkin = true;
+    // lossy: a .vgs refitted as bones and tracks (FORMAT.md, encoding 3), under half the size
+    // at a small visible loss; chosen with the format when a .vgs is saved, like uncompressed.
+    bool lossy = false;
     // Outward normals in the exported .vgs or .ply, their sides decided by cameras all around the
     // splats: NormalsNone or NormalsFine (gaussiannormals::kFineVisibility, about 3 s per 300 000-
     // splat frame), the editor's Write normals. NormalsNormal (kSurroundingVisibility, 1.3 s) is no

@@ -459,6 +459,12 @@ public:
   uint32_t version() const;
   /** True when the pages are stored without entropy coding: the header says so per attribute. */
   bool isUncompressed() const;
+  /**
+   * True when the capture was saved lossy (encoding 3: bones and tracks, FORMAT.md). Floats
+   * frames read the same either way. Packed buffers hold that encoding's attributes, which a
+   * shader written for the lossless ones cannot evaluate: such a renderer asks for Floats.
+   */
+  bool isLossy() const;
 
   // ---- the timeline --------------------------------------------------------------
 

@@ -29,6 +29,7 @@ int usage() {
                "usage: vgsencode <input.mint> <output.vgs> [options]\n"
                "\n"
                "  --uncompressed         store pages without entropy coding (quicker to read)\n"
+               "  --lossy                bones and tracks: about 40%% of the size, small visible loss\n"
                "  --sh <0..3>            highest spherical harmonic degree to keep (default 3)\n"
                "  --sh-prune <rms>       lossy: drop SH bands per splat within this RMS (off; e.g. 0.06)\n"
                "  --page-rows <n>        target rows per page (1024..1048576, default 65536)\n"
@@ -121,6 +122,8 @@ int main(int argc, char **argv) {
 
     if (flag == "--uncompressed")
       encoder.setCoding(vgsenc::Coding::Uncompressed);
+    else if (flag == "--lossy")
+      encoder.setQuality(vgsenc::Quality::Lossy);
     else if (flag == "--entropy-search")
       encoder.setEntropySearch(true);
     else if (flag == "--split-temporal-sh")

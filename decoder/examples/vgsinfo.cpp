@@ -96,9 +96,9 @@ int main(int argc, char **argv) {
       std::printf("\n");
     }
 
-    std::printf("\n%-18s VFGS v%u, %s pages, SH degree %u\n", "format",
-                capture.version(), capture.isUncompressed() ? "uncompressed" : "compressed",
-                capture.shDegree());
+    std::printf("\n%-18s VFGS v%u, %s, %s pages, SH degree %u\n", "format",
+                capture.version(), capture.isLossy() ? "lossy (bones and tracks)" : "lossless",
+                capture.isUncompressed() ? "uncompressed" : "compressed", capture.shDegree());
     std::printf("%-18s %.3f s, %llu frames at %.3f fps, %zu chunks\n", "timeline",
                 capture.duration(),
                 static_cast<unsigned long long>(capture.frameCount()),

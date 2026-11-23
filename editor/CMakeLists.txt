@@ -23,13 +23,14 @@ add_library(editor_decoder STATIC
     ${VGS_ROOT}/decoder/src/vgsdecoder.cpp
     ${VGS_ROOT}/core/src/vgscontainer.cpp
     ${VGS_ROOT}/core/src/vgsframe.cpp
+    ${VGS_ROOT}/core/src/vgstracks.cpp
     ${VGS_ROOT}/core/src/mgscodec.cpp
     ${VGS_ROOT}/core/crypto/vgscrypto.cpp
     ${VGS_ROOT}/core/crypto/tweetnacl.c)
 vgs_link_entropy(editor_decoder)
 target_include_directories(editor_decoder PUBLIC ${VGS_ROOT}/decoder/include PRIVATE
     ${VGS_ROOT}/core/include/vgs ${VGS_ROOT}/core/crypto ${VGS_ROOT}/core/src)
-add_library(editor_authoring STATIC ${VGS_ROOT}/core/src/vgsencode.cpp ${VGS_ROOT}/core/crypto/vgssign.cpp)
+add_library(editor_authoring STATIC ${VGS_ROOT}/core/src/vgsencode.cpp ${VGS_ROOT}/core/src/vgslossy.cpp ${VGS_ROOT}/core/crypto/vgssign.cpp)
 target_compile_definitions(editor_authoring PRIVATE VGS_AUTHORING)
 target_include_directories(editor_authoring PUBLIC ${VGS_ROOT}/core/include/vgs ${VGS_ROOT}/core/crypto PRIVATE ${VGS_ROOT}/core/src)
 target_link_libraries(editor_authoring PUBLIC editor_decoder PRIVATE Threads::Threads)

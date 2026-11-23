@@ -52,10 +52,22 @@ const char *attributeName(uint32_t id) {
                                 "position_rank_boundaries",
                                 "opacity_scales",
                                 "normals"};
+  static const char *trackShared[] = {"track_parameters", "bone_rotations", "bone_positions",
+                                      "track_scale_book", "track_color_book", "track_shn_book",
+                                      "track_sh_palette"};
+  static const char *trackGroup[] = {"track_lives",         "track_bones",
+                                     "track_locals",        "track_rotations",
+                                     "track_scales",        "track_modes",
+                                     "track_rotation_coefs", "track_opacity_coefs",
+                                     "track_color_coefs",   "track_sh_labels"};
   if (id >= 1 && id <= MotionSamples)
     return shared[id - 1];
+  if (id >= TrackParameters && id <= TrackShPalette)
+    return trackShared[id - TrackParameters];
   if (id >= 32 && id <= Normals)
     return group[id - 32];
+  if (id >= TrackLives && id <= TrackShLabels)
+    return trackGroup[id - TrackLives];
   return "unknown";
 }
 // The IEEE CRC-32 (zlib's), eight bytes a step through eight tables ("slicing by eight"):
@@ -181,13 +193,13 @@ Header readHeader(const uint8_t *data, size_t size) {
   // A tick is timeNumerator / timeDenominator seconds: 1/30 here, but 1/24, 1/25,
   // 1/50, 1/60 or 1001/30000 are all expressible.
   const double rate = h.timeNumerator ? double(h.timeDenominator) / h.timeNumerator : 0;
-  const uint32_t maxEncoding =
+  // 0 lossless, 3 lossy (bones and tracks); 1 only in the temporal experiment's builds.
+  const bool knownEncoding = h.encoding == 0 || h.encoding == 3
 #ifdef VGS_TEMPORAL_EXPERIMENT
-      1;
-#else
-      0;
+      || h.encoding == 1
 #endif
-  if (h.encoding > maxEncoding || !np || np > 64 || !nc || nc > 1000000 || ne > 64 ||
+      ;
+  if (!knownEncoding || !np || np > 64 || !nc || nc > 1000000 || ne > 64 ||
       !nl || nl > 64 ||
       h.headerSize != tablesSize(np, nl, ne, nc) ||
       metadataBytes > MaxMetadataSize ||
@@ -354,7 +366,10 @@ ChunkDirectory readChunkDirectory(const Header &h, size_t index,
                         p.attribute == ShTemporalBook;
     const uint32_t shPlanes = h.shDegree == 3 ? 5 :
                               h.shDegree == 2 ? 3 : h.shDegree;
-    if (p.group >= ng || (known && p.layer != layer(p.attribute)) ||
+    // Each encoding has its own attributes; motion samples and normals serve both.
+    const bool shared = p.attribute == MotionSamples || p.attribute == Normals;
+    const bool wrongEncoding = known && !shared && isTrackAttribute(p.attribute) != (h.encoding == 3);
+    if (p.group >= ng || wrongEncoding || (known && p.layer != layer(p.attribute)) ||
         !declaresLayer(h, p.layer) || p.layer < lastLayer || !p.size ||
         p.size > Limit ||
         p.decodedSize != mgs::attributeSize(p.spec) ||
@@ -364,7 +379,7 @@ ChunkDirectory readChunkDirectory(const Header &h, size_t index,
         (pol.codec == Raw && p.size != p.decodedSize) ||
         ((p.attribute < 32) != (p.group == 0)) ||
         (shIndices && p.spec.width != shPlanes) ||
-        (h.shDegree == 0 && (shIndices || shBook)) ||
+        (h.shDegree == 0 && (shIndices || shBook || (known && layer(p.attribute) != 0))) ||
         (p.attribute == MotionSamples &&
          !isMotionSamplesSpec(p.spec, p.totalRows, c.intervals + 1)))
       throw Error("invalid VGS page");
@@ -381,7 +396,14 @@ ChunkDirectory readChunkDirectory(const Header &h, size_t index,
   for (auto kv : coverage)
     if (kv.second.first != kv.second.second)
       throw Error("incomplete VGS attribute");
-  if (h.shDegree) {
+  if (h.shDegree && h.encoding == 3) {
+    if (!coverage.count({0u, uint32_t(TrackShnBook)}) ||
+        !coverage.count({0u, uint32_t(TrackShPalette)}))
+      throw Error("VGS chunk without SH dictionaries");
+    for (uint32_t group = 1; group < ng; ++group)
+      if (d.groups[group].splats && !coverage.count({group, uint32_t(TrackShLabels)}))
+        throw Error("VGS splat group without SH indices");
+  } else if (h.shDegree) {
     if (!coverage.count({0u, uint32_t(ShStaticBook)}) ||
         !coverage.count({0u, uint32_t(ShTemporalBook)}))
       throw Error("VGS chunk without SH dictionaries");

@@ -1168,8 +1168,10 @@ static Bytes encodeSource(Source src, const uint8_t *mint, const EncodeOptions &
   struct Measurement {std::map<uint32_t,CompressionCosts> costs;uint64_t splats;bool moving;};
   parallelChunks(src.chunks.size(),options,getChunk,[&](SourceChunk sourceChunk,const std::atomic<bool> &stopped) {
     if (stopped) throw Error("cancelled");
-    if (options.spatialOrder) sourceChunk=spatialOrder(sourceChunk,mint);
-    if (options.shPruneTolerance>0) sourceChunk=pruneSh(sourceChunk,mint,h.shDegree,options.shPruneTolerance);
+    // Encoding 3 arrives from its fitter already ordered and with one SH entry per track:
+    // both passes below are about encoding 0's arrays.
+    if (options.spatialOrder && h.encoding != 3) sourceChunk=spatialOrder(sourceChunk,mint);
+    if (options.shPruneTolerance>0 && h.encoding != 3) sourceChunk=pruneSh(sourceChunk,mint,h.shDegree,options.shPruneTolerance);
     Measurement result;result.splats=sourceChunk.entry.splats;
     // Motion is checked here, before anything is written, rather than discovered by a
     // reader: a sample that does not validate, or a chunk without samples in a capture
@@ -1232,7 +1234,8 @@ static Bytes encodeSource(Source src, const uint8_t *mint, const EncodeOptions &
   h.layers.push_back({0, BaseLayer, 0, 0});
   if (h.shDegree) {
     h.layers.push_back({1, StaticShLayer, 0, 0});
-    h.layers.push_back({2, TemporalShLayer, 0, 0});
+    // Encoding 3 has one SH value per track for its whole life: nothing temporal.
+    if (h.encoding != 3) h.layers.push_back({2, TemporalShLayer, 0, 0});
   }
   for (const auto &e : options.extras) {
     if (!e.type || e.bytes.empty())
@@ -1276,8 +1279,8 @@ static Bytes encodeSource(Source src, const uint8_t *mint, const EncodeOptions &
   struct EncodedChunk {ChunkEntry entry;Bytes bytes;};
   parallelChunks(src.chunks.size(),options,getChunk,[&](SourceChunk sourceChunk,const std::atomic<bool> &stopped) {
     if (stopped) throw Error("cancelled");
-    if (options.spatialOrder) sourceChunk=spatialOrder(sourceChunk,mint);
-    if (options.shPruneTolerance>0) sourceChunk=pruneSh(sourceChunk,mint,encodingHeader.shDegree,options.shPruneTolerance);
+    if (options.spatialOrder && encodingHeader.encoding != 3) sourceChunk=spatialOrder(sourceChunk,mint);
+    if (options.shPruneTolerance>0 && encodingHeader.encoding != 3) sourceChunk=pruneSh(sourceChunk,mint,encodingHeader.shDegree,options.shPruneTolerance);
     auto inputs = pages(sourceChunk, mint, options.pageRows, encodingHeader.shDegree,
                         options.splitTemporalShPages);
     std::stable_sort(inputs.begin(), inputs.end(),
@@ -1412,9 +1415,60 @@ static Bytes encodeSource(Source src, const uint8_t *mint, const EncodeOptions &
   return std::move(out.b);
 }
 
+// The imported source's chunks, each refitted as encoding 3 when the encoder asks for it.
+static DecodedChunk logicalChunk(const SourceChunk &source, const uint8_t *mint) {
+  DecodedChunk result;
+  result.groups = source.groups;
+  for (const auto &array : source.arrays) {
+    DecodedPage page;
+    page.descriptor.attribute = array.attribute;
+    page.descriptor.group = array.group;
+    page.descriptor.layer = detail::layer(array.attribute);
+    page.descriptor.spec = array.spec;
+    uint64_t bytes = array.size;
+    if (array.spec.kind == 3)
+      bytes = std::min<uint64_t>(bytes, array.spec.rows * (array.spec.width ? array.spec.width : 5) * 4);
+    page.descriptor.totalRows = array.spec.rows;
+    page.descriptor.decodedSize = bytes;
+    if (!array.data.empty())
+      page.bytes.assign(array.data.begin(), array.data.begin() + ptrdiff_t(bytes));
+    else
+      page.bytes.assign(mint + array.offset, mint + array.offset + bytes);
+    result.pages.push_back(std::move(page));
+  }
+  return result;
+}
+static Source lossySource(Source source, const uint8_t *mint, uint32_t shDegree) {
+  source.header.encoding = 3;
+  // Tracks are what the fitter keeps of the records, so the counts come from its chunks.
+  source.header.maxChunkSplatRecords = source.header.maxSplatsPerFrame = 0;
+  auto chunks = std::make_shared<std::vector<SourceChunk>>(std::move(source.chunks));
+  source.chunks.resize(chunks->size());
+  for (size_t i = 0; i < chunks->size(); ++i)
+    source.chunks[i].entry = (*chunks)[i].entry;
+  source.provider = [chunks, mint, shDegree](size_t index) {
+    const SourceChunk &original = (*chunks)[index];
+    auto fitted = lossyChunk(logicalChunk(original, mint), shDegree);
+    SourceChunk c;
+    c.entry = original.entry;
+    c.groups = std::move(fitted.groups);
+    c.entry.splats = 0;
+    for (const auto &group : c.groups)
+      if (group.type == 1)
+        c.entry.splats += group.splats;
+    for (auto &page : fitted.pages)
+      c.arrays.push_back({page.descriptor.attribute, page.descriptor.group, 0, page.bytes.size(),
+                          page.descriptor.spec, std::move(page.bytes)});
+    return c;
+  };
+  return source;
+}
+
 Bytes encodeMint(const uint8_t *mint, size_t size, const EncodeOptions &options,
                  const Progress &progress) {
   auto source = importMint(mint, size, options.shDegree);
+  if (options.lossy)
+    source = lossySource(std::move(source), mint, options.shDegree);
   if (!source.audioSize || std::any_of(options.extras.begin(), options.extras.end(),
       [](const ExtraInput &e) {return e.type == AudioExtra;}))
     return encodeSource(std::move(source), mint, options, progress);
@@ -1436,28 +1490,13 @@ MintLogicalSource::~MintLogicalSource() = default;
 const Header &MintLogicalSource::header() const { return state->source.header; }
 DecodedChunk MintLogicalSource::chunk(size_t index) const {
   if (index>=state->source.chunks.size()) throw Error("source chunk out of range");
-  const auto &source=state->source.chunks[index];DecodedChunk result;result.groups=source.groups;
-  for (const auto &array : source.arrays) {
-    DecodedPage page;page.descriptor.attribute=array.attribute;page.descriptor.group=array.group;
-    page.descriptor.layer=detail::layer(array.attribute);page.descriptor.spec=array.spec;
-    // An SH index array read at a lower degree keeps the source's planes and says how many
-    // it means in its descriptor (the page builder reads it plane by plane). Planes are
-    // stored one after another, so the ones kept are a prefix: hand over exactly those,
-    // or the indices describe five planes against codebooks rebuilt for fewer.
-    uint64_t size=array.size;
-    if (array.spec.kind==3) size=std::min<uint64_t>(size,array.spec.rows*(array.spec.width ? array.spec.width : 5)*4);
-    page.descriptor.totalRows=array.spec.rows;page.descriptor.decodedSize=size;
-    if (!array.data.empty()) page.bytes.assign(array.data.begin(),array.data.begin()+size);
-    else page.bytes.assign(state->bytes+array.offset,state->bytes+array.offset+size);
-    result.pages.push_back(std::move(page));
-  }
-  return result;
+  return logicalChunk(state->source.chunks[index], state->bytes);
 }
 
 void encodeSequence(const Header &header, const ChunkProvider &provider,
                     const WriteSink &sink, const EncodeOptions &options,
                     const Progress &progress) {
-  if (header.encoding != 0 || header.shDegree != options.shDegree ||
+  if ((header.encoding != 0 && header.encoding != 3) || header.shDegree != options.shDegree ||
       header.chunks.empty() || !provider || !sink)
     throw Error("invalid edited sequence header");
   Source src; src.header = header;

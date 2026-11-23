@@ -2509,31 +2509,34 @@ static void waitForCanceledJob(QWidget *parent,QThread *job) {
 // Where Export capture and Export task write, and how: a .vgs compressed or not (one
 // extension: the header tells readers which), a MINT, or a numbered PLY sequence. The dialog
 // offers the last format used. Empty when cancelled or refused.
-QString MainWindow::chooseExportDestination(const QString &title,bool *uncompressed) {
+QString MainWindow::chooseExportDestination(const QString &title,bool *uncompressed,bool *lossy) {
     const QString compressedFilter=tr("VGS capture (*.vgs)"),uncompressedFilter=tr("VGS capture, uncompressed: quicker to read, larger (*.vgs)");
+    const QString lossyFilter=tr("VGS capture, lossy: under half the size, small visible loss (*.vgs)");
     const QString mintFilter=tr("Gracia MINT capture (*.mint)"),plyFilter=tr("3DGS frame sequence (*.ply)");
     const QString last=QFileInfo(settings_.value("Export/LastFile").toString()).suffix().toLower();
     const QString extension=last=="mint" || last=="ply" ? last : "vgs";
     const QString suggested=QDir(settings_.value("Export/Directory",QFileInfo(project_.asset).absolutePath()).toString()).filePath(QFileInfo(project_.asset).completeBaseName()+"_edited."+extension);
-    QString selectedFilter=extension=="mint" ? mintFilter : extension=="ply" ? plyFilter : settings_.value("Export/Uncompressed",false).toBool() ? uncompressedFilter : compressedFilter;
-    QString destination=QFileDialog::getSaveFileName(this,title,suggested,QStringList{compressedFilter,uncompressedFilter,mintFilter,plyFilter}.join(";;"),&selectedFilter);
+    QString selectedFilter=extension=="mint" ? mintFilter : extension=="ply" ? plyFilter : settings_.value("Export/Lossy",false).toBool() ? lossyFilter
+                           : settings_.value("Export/Uncompressed",false).toBool() ? uncompressedFilter : compressedFilter;
+    QString destination=QFileDialog::getSaveFileName(this,title,suggested,QStringList{compressedFilter,uncompressedFilter,lossyFilter,mintFilter,plyFilter}.join(";;"),&selectedFilter);
     if (destination.isEmpty()) return {};
     if (QFileInfo(destination).suffix().isEmpty()) destination+=selectedFilter==mintFilter ? ".mint" : selectedFilter==plyFilter ? ".ply" : ".vgs";
     const auto outputExtension=QFileInfo(destination).suffix().toLower();
     if (outputExtension!="vgs" && outputExtension!="mint" && outputExtension!="ply") {showError(tr("Select a .vgs, .mint or .ply destination."));return {};}
     *uncompressed=outputExtension=="vgs" && selectedFilter==uncompressedFilter;
-    if (outputExtension=="vgs") settings_.setValue("Export/Uncompressed",*uncompressed);
+    *lossy=outputExtension=="vgs" && selectedFilter==lossyFilter;
+    if (outputExtension=="vgs") {settings_.setValue("Export/Uncompressed",*uncompressed);settings_.setValue("Export/Lossy",*lossy);}
     return destination;
 }
 void MainWindow::exportCapture() {
     if (!loaded_ || loading_) return;
     play(false);
-    bool uncompressed=false;QString destination=chooseExportDestination(tr("Export capture"),&uncompressed);
+    bool uncompressed=false,lossy=false;QString destination=chooseExportDestination(tr("Export capture"),&uncompressed,&lossy);
     if (destination.isEmpty()) return;
     const auto outputExtension=QFileInfo(destination).suffix().toLower();
     auto lease=ExportLease::tryAcquire();
     if (!lease) {showError(tr("An export is already running in the editor or task queue."));return;}
-    Project snapshot=project_;snapshot.captureSettings.uncompressed=uncompressed;
+    Project snapshot=project_;snapshot.captureSettings.uncompressed=uncompressed;snapshot.captureSettings.lossy=lossy;
     const qint64 originalBytes=QFileInfo(snapshot.asset).size();const QByteArray thumbnail=outputExtension=="mint" || outputExtension=="ply" ? QByteArray() : thumbnailJpeg();
     QProgressDialog progress(tr("Preparing export"),tr("Cancel"),0,100,this);
     progress.setWindowTitle(tr("Export capture"));progress.setWindowModality(Qt::ApplicationModal);
@@ -2564,9 +2567,9 @@ void MainWindow::exportCapture() {
 void MainWindow::exportTask() {
     if (!loaded_ || loading_) return;
     play(false);
-    bool uncompressed=false;const QString destination=chooseExportDestination(tr("Export task: choose the output"),&uncompressed);
+    bool uncompressed=false,lossy=false;const QString destination=chooseExportDestination(tr("Export task: choose the output"),&uncompressed,&lossy);
     if (destination.isEmpty()) return;
-    ExportTask task;task.output=QFileInfo(destination).absoluteFilePath();task.project=project_;task.project.captureSettings.uncompressed=uncompressed;
+    ExportTask task;task.output=QFileInfo(destination).absoluteFilePath();task.project=project_;task.project.captureSettings.uncompressed=uncompressed;task.project.captureSettings.lossy=lossy;
     task.path=exportTaskPath(destination);
     task.frames=exportFrameCount(project_,info_.fps);
     if (QFileInfo(destination).suffix().compare("mint",Qt::CaseInsensitive)!=0 && QFileInfo(destination).suffix().compare("ply",Qt::CaseInsensitive)!=0) task.thumbnail=thumbnailJpeg();

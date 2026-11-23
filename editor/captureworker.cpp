@@ -239,7 +239,9 @@ void CaptureWorker::resetDisplaySource() {
 // tables at its instant, and what the modifiers left of it.
 void CaptureWorker::attachPacked(RenderFrame &out,const Project &project) {
 #ifndef VGS_VIEWER
-    if (!packedDisplay_ || packedDisplayFailed_ || !project.previewPlaying || out.chunkIndex==RenderFrame::MorphChunk || out.shBlend.sources || ply_ || (!vgs_ && !mint_)) return;
+    // A lossy capture's packed attributes are bones and tracks, which the packed shader does
+    // not evaluate: it is drawn the floats way.
+    if (!packedDisplay_ || packedDisplayFailed_ || !project.previewPlaying || out.chunkIndex==RenderFrame::MorphChunk || out.shBlend.sources || ply_ || (!vgs_ && !mint_) || (vgs_ && vgs_->isLossy())) return;
     try {
         if (!displaySource_) {
             if (vgs_) {
@@ -631,6 +633,7 @@ void CaptureWorker::open(const QString &path, quint64 generation, bool sh) {
             candidate.info_.antialiased = candidate.vgs_->antialiased();
             // Compressed or not is in the header, not the extension.
             if (candidate.vgs_->isUncompressed()) candidate.info_.format += QStringLiteral(" uncompressed");
+            if (candidate.vgs_->isLossy()) candidate.info_.format += QStringLiteral(" lossy");
             candidate.info_.startSeconds = candidate.vgs_->startSeconds();
             candidate.info_.normals = captureNormals(path,*candidate.vgs_);
             if (candidate.vgs_->hasAudio()) {

@@ -44,7 +44,7 @@ INCLUDEPATH += $$PWD/dependencies/eigen $$PWD $$PWD/dependencies/mint $$VGS_ROOT
 SOURCES += $$PWD/main.cpp $$PWD/mainwindow.cpp $$PWD/inspection.cpp $$PWD/viewport.cpp $$PWD/viewcube.cpp $$PWD/captureworker.cpp $$PWD/packedchunk.cpp $$PWD/packedsource.cpp $$PWD/playbackahead.cpp $$PWD/project.cpp $$PWD/filehistory.cpp $$PWD/presetstore.cpp $$PWD/capturesettings.cpp $$PWD/capturesettingsdialog.cpp \
     $$PWD/dependencies/mint/mintfile.cpp \
     $$VGS_ROOT/decoder/src/vgsdecoder.cpp \
-    $$VGS_ROOT/core/src/vgscontainer.cpp $$VGS_ROOT/core/src/vgsframe.cpp \
+    $$VGS_ROOT/core/src/vgscontainer.cpp $$VGS_ROOT/core/src/vgsframe.cpp $$VGS_ROOT/core/src/vgstracks.cpp \
     $$VGS_ROOT/core/src/mgscodec.cpp $$VGS_ROOT/core/crypto/vgscrypto.cpp \
     $$VGS_ROOT/core/crypto/tweetnacl.c
 HEADERS += $$PWD/mainwindow.h $$PWD/viewport.h $$PWD/viewcube.h $$PWD/captureworker.h $$PWD/project.h $$PWD/filehistory.h $$PWD/presetstore.h $$PWD/capturesettings.h $$PWD/capturesettingsdialog.h $$PWD/dependencies/mint/mintfile.h
@@ -63,7 +63,7 @@ QMAKE_TARGET_COMPANY = Victor M. Feliz
 QMAKE_TARGET_COPYRIGHT = Copyright (c) 2026 Victor M. Feliz. All rights reserved.
 DISTFILES += $$PWD/README.md $$PWD/dependencies/mint/README.md
 
-SOURCES += $$PWD/rangeslider.cpp $$PWD/exportcapture.cpp $$PWD/dependencies/mint/mintskinrecovery.cpp $$VGS_ROOT/core/src/vgsencode.cpp $$VGS_ROOT/core/crypto/vgssign.cpp
+SOURCES += $$PWD/rangeslider.cpp $$PWD/exportcapture.cpp $$PWD/dependencies/mint/mintskinrecovery.cpp $$VGS_ROOT/core/src/vgsencode.cpp $$VGS_ROOT/core/src/vgslossy.cpp $$VGS_ROOT/core/crypto/vgssign.cpp
 HEADERS += $$PWD/rangeslider.h $$PWD/exportcapture.h $$PWD/dependencies/mint/mintskinrecovery.h
 
 SOURCES += $$PWD/nativeexport.cpp $$PWD/gaussiannormals.cpp $$PWD/normalrigs.cpp

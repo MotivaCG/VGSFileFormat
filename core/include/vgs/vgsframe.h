@@ -2,8 +2,10 @@
 #include "vgscodec.h"
 #include <functional>
 #include <map>
+#include <memory>
 #include <string>
 namespace vgs {
+namespace detail { struct TrackChunk; }
 // How a capture moves as a whole: world = translation + scale * rotate(rotation, local).
 // Rotation is a unit quaternion, xyzw; scale is uniform and positive. A capture without
 // motion samples behaves as if every sample were the identity.
@@ -123,6 +125,8 @@ private:
     std::vector<float> sh0, opacity, position, rotation;
   };
   std::vector<Block> blocks;
+  // Encoding 3: the chunk's tracks, evaluated instead of the blocks' encoding-0 arrays.
+  std::shared_ptr<const detail::TrackChunk> tracks;
   std::vector<Motion> motionSamples;
   double secondsPerTick = 1.0 / 30.0;
   Contents held = Contents::Frame;

@@ -51,6 +51,13 @@ namespace vgsenc {
  */
 enum class Coding { Compressed, Uncompressed };
 
+/**
+ * What the pages hold: the source's own values, or a lossy refit of them (rigid bones and
+ * slow per-splat curves, FORMAT.md "Encoding 3") at about 40% of the size, which also
+ * decodes faster. Independent of Coding; readers learn which from the header.
+ */
+enum class Quality { Lossless, Lossy };
+
 /** What an audio track is, since the container stores it as delivered. */
 enum class AudioFormat { Mp3 = 1, Aac = 2, Opus = 3, Wav = 4 };
 
@@ -99,6 +106,8 @@ public:
   // ---- what to write ----------------------------------------------------------
 
   void setCoding(Coding);
+  /** Lossless unless set. */
+  void setQuality(Quality);
   /** Experimental entropy search for smaller lossless pages. Slower to encode;
    *  does not optimize decode time and may choose larger tables. Compatible stream
    *  syntax. Off by default; Standard is recommended for normal exports. */

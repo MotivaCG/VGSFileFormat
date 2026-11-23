@@ -1,4 +1,5 @@
 #include "vgsframe.h"
+#include "vgstracks.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -602,6 +603,11 @@ void FrameDecoder::buildBasis(const Block &shared, uint64_t frame, float alpha,
 
 void FrameDecoder::evaluatePositions(double normalized,
                                      std::vector<float> *out) const {
+  if (tracks) {
+    const Motion m = motionSamples.empty() ? Motion{} : motion(normalized);
+    detail::evaluateTrackPositions(*tracks, normalized, motionSamples.empty() ? nullptr : &m, out);
+    return;
+  }
   if (!std::isfinite(normalized) || normalized < 0 || normalized >= 1)
     throw Error("time must be in [0,1)");
   const Block *shared = &blocks.front();
@@ -700,6 +706,13 @@ void FrameDecoder::evaluateInto(double normalized, bool includeSh, Frame *out,
     throw Error("this chunk was decoded for positions only");
   if (!std::isfinite(normalized) || normalized < 0 || normalized >= 1)
     throw Error("time must be in [0,1)");
+  if (tracks) {
+    const Motion m = motionSamples.empty() ? Motion{} : motion(normalized);
+    detail::evaluateTracks(*tracks, normalized, includeSh, motionSamples.empty() ? nullptr : &m,
+                           out, pieces, parallel);
+    out->seconds = normalized * double(tracks->intervals) * secondsPerTick;
+    return;
+  }
   const Block *shared = &blocks.front();
   std::vector<const Block *> groups;
   for (size_t i = 1; i < blocks.size(); ++i)
@@ -1157,6 +1170,10 @@ bool FrameDecoder::usedByPositions(uint32_t attribute) {
   // Motion moves the positions too, so a positions-only reader needs it as well.
   if (attribute == MotionSamples)
     return true;
+  // Encoding 3 places a track from its bone's pose and its position in the bone's frame.
+  if (attribute == TrackParameters || attribute == BoneRotations || attribute == BonePositions ||
+      attribute == TrackLives || attribute == TrackBones || attribute == TrackLocals)
+    return true;
   const char *name = attributeName(attribute);
   return name && std::strncmp(name, "position_", 9) == 0;
 }
@@ -1240,6 +1257,31 @@ FrameDecoder::FrameDecoder(const DecodedChunk &chunk, double tick, Contents cont
         covered[{item.descriptor.group, item.descriptor.attribute}] !=
             item.descriptor.totalRows)
       throw Error("incomplete attribute");
+  if (detail::isTrackChunk(blocks[0].arrays)) {
+    std::vector<detail::TrackSource> sources;
+    for (const auto &b : blocks) {
+      detail::TrackSource t;
+      t.splats = b.splats;
+      t.intervals = b.intervals;
+      t.counts = {b.shStaticEntries, b.shTemporalEntries, b.sh0Entries,
+                  b.opacityEntries,  b.rotationEntries,   b.positionEntries};
+      t.arrays = &b.arrays;
+      sources.push_back(t);
+    }
+    tracks = detail::buildTrackChunk(sources, positionsOnly);
+    const auto motion = blocks[0].arrays.find(attributeName(MotionSamples));
+    if (motion != blocks[0].arrays.end()) {
+      motionSamples = unpackMotionSamples(motion->second.data(), motion->second.size(),
+                                          blocks[0].samples());
+      if (std::all_of(motionSamples.begin(), motionSamples.end(),
+                      [](const Motion &m) { return m.isIdentity(); }))
+        motionSamples.clear();
+    }
+    // The track model keeps what it needs; the assembled arrays are not read again.
+    for (auto &b : blocks)
+      b.arrays.clear();
+    return;
+  }
   // Validate all shapes and dictionary indices before any pointer-based
   // evaluation.
   auto require = [positionsOnly](const Block &b, const char *name, uint64_t bytes) {

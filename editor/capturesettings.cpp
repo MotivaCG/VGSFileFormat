@@ -16,7 +16,7 @@
 QJsonObject CaptureSettings::json() const {
     return {{"version",1},{"catalogueId",catalogueId},{"title",title},{"author",author},{"projectName",projectName},
         {"takeName",takeName},{"studio",studio},{"copyright",copyright},{"softwareName",softwareName},{"softwareVersion",softwareVersion},
-        {"tags",QJsonArray::fromStringList(tags)},{"extraJson",extraJson},{"uncompressed",uncompressed},{"shDegree",shDegree},{"playbackMode",playbackMode},
+        {"tags",QJsonArray::fromStringList(tags)},{"extraJson",extraJson},{"uncompressed",uncompressed},{"lossy",lossy},{"shDegree",shDegree},{"playbackMode",playbackMode},
         {"despill",despill},{"despillStrength",despillStrength},{"greenGain",greenGain},{"viewChromaScale",viewChromaScale},{"recoverSkin",recoverSkin},
         {"normalsMode",normals==NormalsFine ? QStringLiteral("FINE") : normals==NormalsNormal ? QStringLiteral("NORMAL") : QStringLiteral("NONE")},
         {"shPrune",shPrune},{"plyFps",plyFps},{"plyRowOffset",plyRowOffset}};
@@ -56,6 +56,7 @@ bool CaptureSettings::fromJson(const QJsonObject &o,CaptureSettings *result,QStr
     if (o.contains("plyRowOffset")) s.plyRowOffset=integer("plyRowOffset");
     // Added later: settings saved before them keep the defaults.
     if (o.contains("shPrune")) s.shPrune = number("shPrune");
+    if (o.contains("lossy")) s.lossy = boolean("lossy");
     // Normals as normalsMode NONE / NORMAL / FINE, a key editors before it ignore; the earlier
     // "normals" on/off and "normalRig" are not read, and leave the default.
     if (o.contains("normalsMode")) {

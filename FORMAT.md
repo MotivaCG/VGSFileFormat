@@ -15,6 +15,12 @@ the extension is the same: the header declares the codec per attribute, so a rea
 which it has from there (`isUncompressed()` in the decoder) and reads both with the same
 code. Writers choose when saving.
 
+Independently, a `.vgs` is **lossless or lossy**. Lossless keeps every value of its source
+(encoding 0); lossy (encoding 3) fits the capture with rigid bones and slow per-splat curves
+at under half the size and plays a little faster, at a small visible loss. The header's
+`encoding` says which, so a reader learns it from there like the codec; writers choose when
+saving, and both may be compressed or not.
+
 The same container with one frame is a **`.pgs`, PGS (Plain Gaussian Splatting): a static
 capture** (a scanned character or prop rather than a performance), written by the PGS Editor
 (`pgseditor/`). See *Static captures* below. VGS stands for Video Gaussian Splatting.
@@ -107,13 +113,20 @@ can opt into splitting it on complete sample boundaries.
 
 ### The encoding field
 
-`encoding` at offset 124 says how the attribute data is built, and every file written so
-far says 0: the scheme this document describes. It is deliberately separate from the
-per-attribute codec in the policy table, which only says how a page's bytes are packed
-after the fact. A different encoding would mean the arrays themselves are formed
-differently — absolute values where there are deltas now, say — so a reader that does not
-know a value must refuse the file rather than decode it into something plausible and
-wrong. Readers validate it as zero today.
+`encoding` at offset 132 says how the attribute data is built. It is deliberately separate
+from the per-attribute codec in the policy table, which only says how a page's bytes are
+packed after the fact. A different encoding means the arrays themselves are formed
+differently, so a reader that does not know a value must refuse the file rather than
+decode it into something plausible and wrong.
+
+| encoding | What the chunks hold |
+|---:|---|
+| 0 | Per-chunk trajectories imported from `.mint`: the scheme most of this document describes. |
+| 1 | Reserved for the opt-in temporal experiment (`experiments/temporal`); no production reader accepts it. |
+| 2 | Splats with a life and a rigid motion over it (TRiGS), static attributes as SOG v2 stores them: see *Encoding 2* below. **Draft**: no reader implements it yet. |
+| 3 | Lossy: every record a track riding one of a few thousand rigid bones, its attributes slow splines: see *Encoding 3* below. **Draft**. |
+
+Readers in the field accept 0 only.
 
 ## Compression and raw mode
 
@@ -256,8 +269,8 @@ that these fields do not describe.
 | 72 | f64 ? 6 | measured bounds over every frame, minXYZ then maxXYZ |
 | 120 | u32 | shDegree, 0 to 3 |
 | 124 | u32 | shBasis = 1: real SH, INRIA/3DGS ordering and constants |
-| 128 | u32 | coordinates = 1: original .mint local coordinates |
-| 132 | u32 | encoding = 0: how the attribute data itself is built (see below) |
+| 128 | u32 | coordinates: 1 original .mint local coordinates; 2 TRiGS/COLMAP, y down (encoding 2 only) |
+| 132 | u32 | encoding: 0, 2 or 3 (see *The encoding field*) |
 | 136 | u32 | policyCount |
 | 140 | u32 | chunkCount |
 | 144 | u32 | target pageRows |
@@ -270,9 +283,10 @@ that these fields do not describe.
 | 180 | u32 | motionType: 0 in place, 1 walking (reserved, see below) |
 | 184 | f32 | movingSpeed: units per second (reserved, see below) |
 | 188 | u32 | renderHints: how the splats are meant to be drawn, as bits (see below) |
-| 192 | u8 × 64 | reserved = 0, for fields still to come |
+| 192 | u8 × 64 | reserved = 0, for fields still to come; with encoding 2 the first eight are `maxResidentRecords` (u64, see *Encoding 2*) |
 
-`headerSize = 256 + 24 * policyCount + 16 * layerCount + 40 * extraCount + 80 * chunkCount`,
+`headerSize = 256 + 24 * policyCount + 16 * layerCount + 40 * extraCount + E * chunkCount`,
+with chunk entries of `E = 80` bytes, or 88 with encoding 2,
 and `signedSize = headerSize + metadataSize`. The header block holds the policies, then
 the layer table, then the extras table, then the chunk index, then the metadata.
 
@@ -360,7 +374,8 @@ Each **extra** is 40 bytes: u32 type, u32 format, u64 absolute offset, u64 size,
 later is checked against the signature without having been fetched to open the file.
 Each **chunk index entry** is: five u64 (startTick, intervals, splats, absolute offset,
 stored size), a 16-byte digest of the chunk's directory, then six f32: a box (minXYZ,
-maxXYZ) holding every live position in the chunk. The box lets a reader cull a chunk, pick a
+maxXYZ) holding every live position in the chunk; with encoding 2 a u64 `liveUntilTick`
+follows (see *Encoding 2*). The box lets a reader cull a chunk, pick a
 level of detail, or fit a shadow map to the capture without decoding anything, and the header
 box is the union of these. Files written before this was measured carry the position
 quantization range instead, which is the same on all three axes and several times the size of
@@ -382,6 +397,7 @@ fetches only its own bytes. A file with none costs nothing beyond `extraCount = 
 | 3 | audio | 1 MP3, 2 AAC, 3 Opus, 4 WAV |
 | 4 | second metadata block | 1: a single UTF-8 JSON object |
 | 5 | proxy mesh (reserved: see *Static captures*) | 1: glTF 2.0 binary (`.glb`) |
+| 6 | shared dictionary, encoding 2 only and required there (see *Encoding 2*) | 1: a chunk payload |
 | >= 0x8000 | vendor payload | defined by that vendor |
 
 Audio is carried as delivered and is not transcoded: a clip then travels as one file that
@@ -394,9 +410,10 @@ purpose — block 1 belongs to whoever produced the capture, block 2 to whoever 
 neither has to parse or preserve the other's.
 
 Type 5 is reserved as described under *Static captures*: readers accept it in format 1 and
-skip it, so files that carry one later play in readers already in the field. Types
-6..0x7FFF are reserved for future revisions of this specification; a version 5 reader
-rejects them rather than guessing. Vendor payloads must be ignorable: a reader that does not
+skip it, so files that carry one later play in readers already in the field. Type 6 is
+the one extra a frame cannot be reconstructed without, and exists only in encoding 2,
+which readers in the field refuse anyway. Types 7..0x7FFF are reserved for future
+revisions of this specification; a version 5 reader rejects them rather than guessing. Vendor payloads must be ignorable: a reader that does not
 know a vendor type skips it and still plays the capture. Metadata keys `creator`, `source`,
 `take`, `capturedAt`, `license` and `units` are reserved by this specification; anything
 else belongs under a vendor-prefixed key. Each extra's bytes are checked against the
@@ -529,7 +546,8 @@ searches may also vary legal entropy and high/low bit-split choices within the
 already supported ranges. Neither option changes the encoding ID or model IDs.
 
 Attribute IDs and shapes are named in `core/include/vgs/vgscodec.h` and `attributeName()`. IDs 1..12
-are shared (dictionaries, LUTs and motion samples); IDs 32..46 are group attributes, and 47 and 48 the optional ones below. Their interpretation,
+are shared (dictionaries, LUTs and motion samples); IDs 32..46 are group attributes, and 47 and 48 the optional ones below.
+IDs 13..18 and 49..64 belong to encoding 2, IDs 19..25 and 72..81 to encoding 3 (64..70 are taken by the temporal experiment), and each set is refused in any other encoding. Their interpretation,
 quantized field widths, quaternion ordering and reconstruction arithmetic are defined
 by the source format, whose semantics this import profile retains unchanged. The
 normative statement of them here is `core/src/vgsframe.cpp`, which is the code every
@@ -616,6 +634,381 @@ samples, so they still hold every position.
 
 The header's `motionType` and `movingSpeed` are unrelated hints and stay reserved. MINT
 has no equivalent, so a moving capture cannot be written as one.
+
+## Encoding 2: splats with a life and a rigid motion
+
+**Status: draft.** Nothing here is implemented yet; the section fixes the bytes so the
+importer, the decoder and the players can be written against it. It may still change
+before the first reader ships, and files written to a draft are not kept compatible.
+
+Encoding 0 stores each chunk as its own set of splats with sampled trajectories, so a
+splat that lives three seconds is stored three times, and its path once per sample.
+Encoding 2 stores every splat **once, for its whole life**: a centre time `μ`, a temporal
+width `σ` and a rigid-body motion over that life in 17 numbers, the motion model of TRiGS
+(*Temporal Rigid-Body Motion for Scalable 4D Gaussian Splatting*, arXiv 2604.00538). Its
+static attributes are quantised the way SOG v2 quantises them. It is the representation of
+Animated SOG (`.asog`, v1), and a `.asog` imports into it without changing a single
+quantised value. On `rubloff-6s.asog` the same integers took 11.89 MB in VGS pages
+against 12.39 MB in the source's zlib streams, measured with the best codec per channel
+and page; the attribute layout below still has to be measured by the importer.
+
+What changes against encoding 0, and nothing else does:
+
+- The header says `encoding` 2 and `coordinates` 2, and `maxResidentRecords` at offset
+  192.
+- Chunk index entries are 88 bytes: `liveUntilTick` follows the box.
+- One **shared dictionary** extra (type 6) holds what every chunk needs: codebooks, the
+  SH palette, dequantisation parameters and the clip table.
+- Chunks hold splat groups only, with the attributes below, and no dictionary group.
+- There is no temporal SH layer: a splat has one colour for its whole life.
+
+Signature, metadata, extras, policies, layers, page records, codecs and digests are those
+of every other `.vgs`.
+
+### Lives and residency
+
+A splat is stored in the chunk where its visible life begins: the chunk whose ticks
+contain the earliest instant it is visible, or the earliest instant its clip is active if
+it is static. A chunk therefore no longer stands for its own interval only: its splats
+may still be alive after it ends. Its entry says until when, as `liveUntilTick`
+(exclusive). Chunk `k` is **resident** at capture time `t` seconds when
+
+    startTick_k * T <= t < liveUntilTick_k * T,        T = timeNumerator / timeDenominator
+
+and the frame at `t` is every splat of every chunk resident at `t`, chunks in table order,
+splats in stored order, each evaluated at `t` as below. A splat whose weight there is zero
+is inactive. Reaching an instant costs the chunks resident at it, which the chunk table
+names without fetching anything; no chunk has to be decoded to decode another.
+
+The writer guarantees that every splat with a non-zero weight at `t` is in a chunk
+resident at `t`. Residency may be longer than that (a resident splat with weight zero is
+merely inactive), so an encoder rounds lives outwards. A splat is visible while its
+temporal weight is positive, which is `|t_clip − μ| < σ √(2 ln 20) ≈ 2.4477 σ`, and while
+its clip is active.
+
+Rules a reader checks:
+
+- `startTick < liveUntilTick <= durationTicks` for every chunk.
+- `maxResidentRecords`, the largest number of splat records resident at one tick, equals
+  the maximum over ticks of the sum of `splats` over the chunks resident there; the reader
+  computes it from the table and refuses a header that disagrees. It sizes the buffers of
+  a player that keeps every resident chunk on the GPU. `maxChunkSplatRecords` keeps its
+  meaning, and `maxSplatsPerFrame` counts splats with a positive weight at a tick.
+- Each splat group's first reserved u64 is the group's own `liveUntilTick`, no later than
+  its chunk's, and the chunk's is the latest of its groups'. An encoder may split a chunk's
+  splats into groups by when they die, so a player can release a group early; a reader
+  that does not want to keeps the whole chunk until the chunk's tick.
+
+The chunk box holds every position its splats take while resident, not only during the
+chunk's own ticks. The motion is not linear between ticks, so the writer measures it at
+four instants per tick and pads by the largest step between two consecutive ones. The
+header box is the union of the chunk boxes. All bounds are in displayed space (see
+*Coordinates*).
+
+When the capture loops, playback time wraps to 0 and residency follows it: nothing of the
+end of the timeline is resident at its start. A splat that is never visible is not stored.
+
+### Shared dictionary
+
+Extra type 6, format 1, exactly one, required with encoding 2 and refused with any other.
+Its bytes are a chunk payload as *Chunk directory* describes: a `VCHK` directory with one
+group of type 0, then its pages sorted by layer, each with its CRC. Its digest is in the
+signed extras table like any extra's. A reader fetches it once, right after opening; it
+is a few hundred kilobytes, mostly the SH palette.
+
+The group's `static SH entries` count is the palette size `K` (0 without SH). Every other
+count, the f64 fields and both reserved words are zero; `splats` and `intervals` are zero.
+
+| ID | Name | Layer | Rows | Descriptor | Holds |
+|---:|---|---:|---|---|---|
+| 13 | `rigid_parameters` | 0 | 17 | kind 2, width 8, `16 16 16 16` | f64 values, below |
+| 14 | `rigid_scale_book` | 0 | 256 | kind 2, width 4, `16 16` | f32 log scales |
+| 15 | `rigid_sh0_book` | 0 | 256 | kind 2, width 4, `16 16` | f32 DC coefficients |
+| 16 | `rigid_shn_book` | 1 | 256 | kind 2, width 4, `16 16` | f32 higher-order coefficients |
+| 17 | `rigid_sh_palette` | 1 | `K * coeffs` | kind 1, 3 columns | u8 index into `rigid_shn_book`, R G B |
+| 18 | `rigid_clips` | 0 | `clips * 8` | kind 2, width 8, `16 16 16 16` | i64 ticks, below |
+
+`coeffs` is 3, 8 or 15 for `shDegree` 1, 2 or 3. Row `k * coeffs + j` of the palette is
+coefficient `j` of entry `k`, in the INRIA order of `shBasis` 1 (band by band, `m` from
+`−l` to `l`). Lowering the degree at import keeps the first `coeffs` coefficients of every
+entry.
+
+`rigid_parameters`, in order: position minimum `x y z` (0–2), position maximum `x y z`
+(3–5), `muScale` (6), `logSigmaMin` (7), `logSigmaMax` (8), `logSigmaBits` (9), `qp`
+(10), `qa` (11), `sm` (12), `midO` (13), `midG` (14), `mrefSamples` (15), `rMin` (16).
+Every value is finite; minimum <= maximum on each axis;
+`muScale`, `qp`, `qa`, `sm`, `midO`, `midG` and `rMin` are positive; `logSigmaBits` is
+an integer 1 to 16; `logSigmaMin <= logSigmaMax`; `mrefSamples` is an integer 2 to 64.
+
+`rigid_clips`: per clip, in order, `offsetTicks` (signed, two's complement; clip-local
+time is `t − offsetTicks * T`), `activeStart`, `activeEnd`, `coreStart`, `coreEnd`,
+`fadeIn`, `fadeOut` and a zero. All are ticks on the capture's timeline, except the two
+fades, which are lengths. The file declares 1 to 32,767 clips. A reader refuses a clip
+unless `0 <= activeStart <= coreStart <= coreEnd <= activeEnd <= durationTicks`, both
+fades are non-negative, `coreStart − fadeIn >= activeStart` and
+`coreEnd + fadeOut <= activeEnd`.
+
+### Splat attributes
+
+Every chunk has one or more splat groups (type 1, flags 0, `intervals` equal to the
+chunk's, every dictionary count, `meshSamples` and the f64 fields zero, first reserved
+word `liveUntilTick`, second zero). Every group carries all of these, one row per splat,
+none optional. A value in brackets is a range the reader checks.
+
+| ID | Name | Layer | Descriptor | Fields per splat |
+|---:|---|---:|---|---|
+| 49 | `rigid_positions` | 0 | kind 2, width 8, `16 16 16 16` | `qx qy qz`, 0 |
+| 50 | `rigid_rotations` | 0 | kind 1, 4 columns | `a b c`, `mode` [0..3] |
+| 51 | `rigid_scales` | 0 | kind 1, 3 columns | index into `rigid_scale_book` per axis |
+| 52 | `rigid_colors` | 0 | kind 1, 4 columns | index into `rigid_sh0_book` per channel, opacity |
+| 53 | `rigid_sh_labels` | 1 | kind 2, width 4, `16 16` | palette entry [< K], 0 |
+| 54 | `rigid_times` | 0 | kind 2, width 8, `16 16 16 16` | `qμ` low 16 bits, `qμ` high 16 bits, `qσ` [< 2^logSigmaBits], 0 |
+| 55 | `rigid_anchors` | 0 | kind 2, width 8, `21 21 21 1` | zigzag `qa x y z`, 0 |
+| 56–58 | `rigid_omega0..2` | 0 | kind 2, width 8, `21 21 21 1` | zigzag control point `O_k`, `x y z`, 0 |
+| 59–63 | `rigid_g0..4` | 0 | kind 2, width 8, `21 21 21 1` | zigzag `G_j` [< 2^40] across the fields, low bits first |
+| 64 | `rigid_flags` | 0 | kind 2, width 4, `16 16` | bit 0 static, bits 1–15 clip [< clips], 0 |
+
+Zigzag is `z = (v << 1) ^ (v >> 63)`, decoded `v = (z >> 1) ^ −(z & 1)`. Fields marked 0
+are zero and the reader refuses anything else. Without SH (`shDegree` 0), attributes 16,
+17 and 53 are absent along with layer 1. Groups may use any family the descriptor kind
+allows; the policy names it, as for every attribute. Splat order inside a group is the
+encoder's (Morton order over positions is the default) and a reader must not rely on it.
+
+### Evaluating a splat
+
+At capture time `t`, for a splat of clip `c`, with `P` the shared parameters. A reader
+computes in double precision what it uses as reference. A renderer may use less, as the
+GPU does.
+
+Clip weight, from the clip's ticks converted to seconds:
+
+    0                                              t < activeStart or t >= activeEnd
+    smoothstep((t − (coreStart − fadeIn)) / fadeIn)   fadeIn > 0 and t < coreStart
+    smoothstep((coreEnd + fadeOut − t) / fadeOut)     fadeOut > 0 and t >= coreEnd
+    1                                              otherwise,  smoothstep(x) = x²(3 − 2x), x clamped to [0, 1]
+
+A splat whose clip weight is zero is inactive. Otherwise, with `t_c = t − offsetTicks * T`:
+
+    position   v = min + q / 65535 * (max − min),  x = sign(v) * (e^|v| − 1)     per axis
+    rotation   r_i = (q_i / 255 − 0.5) * √2 for a, b, c; they are the components w x y z
+               without the one at `mode`, which is √max(0, 1 − Σ r_i²)
+    scale      exp(rigid_scale_book[q]) per axis
+    colour     0.5 + 0.28209479177387814 * rigid_sh0_book[q] per channel
+    opacity    q / 255, times the temporal weight, times the clip weight
+    SH         coefficient j, channel ch: rigid_shn_book[palette[label * coeffs + j][ch]]
+
+A static splat (flag bit 0) has temporal weight 1 and stays where it is. A dynamic one:
+
+    μ = (qμ_low + 65536 qμ_high) / muScale
+    σ = exp(logSigmaMin + qσ / (2^logSigmaBits − 1) * (logSigmaMax − logSigmaMin))
+    Δt = t_c − μ,   weight = max((exp(−½ (Δt/σ)²) − 0.05) / 0.95, 0)
+    L = sm * σ
+    a = q_anchor * qa / 1000
+    step_O = (qp / 1000) / max(|x − a|, rMin)
+    O_k = q_O_k * step_O * wO_k / L,                    wO = (1, midO, 1)
+    m_ref = max(min over s = 0 .. mrefSamples−1 of |Σ_k b_k(s / (mrefSamples−1)) O_k L|, 1e-9) * qp / 1000
+    G_j = q_G_j * m_ref * wG_j / L²,                    wG = (1, midG, midG, midG, 1)
+
+and, with zero weight the splat is inactive, otherwise:
+
+    τ  = clamp((t_c − (μ − 2σ)) / (4σ), 0, 1),   b0 = (1−τ)², b1 = 2(1−τ)τ, b2 = τ²
+    ω  = b0 O_0 + b1 O_1 + b2 O_2
+    g  = b0² G_0 + 2 b0 b1 G_1 + (b1² + 2 b0 b2) G_2 + 2 b1 b2 G_3 + b2² G_4
+    a⊥ = a − (a·ω / |ω|²) ω    when |ω|² >= 1e-8, otherwise a
+    w  = ω Δt,   v = (g / max(|ω|², 1e-24)) ω Δt,   θ = |w|
+    A = sin θ / θ,  B = (1 − cos θ) / θ²,  C = (θ − sin θ) / θ³     (1, ½, ⅙ when θ < 1e-6)
+    r  = x − a⊥
+    x' = r + A (w × r) + B w × (w × r) + a⊥ + v + B (w × v) + C w × (w × v)
+    q' = q(w) ⊗ q,   q(w) = (xyz = w sin(θ/2) / θ, w = cos(θ/2))     (xyz = w / 2 when θ < 1e-6)
+
+This is the Animated SOG v1 reference (its `docs/format.md`, sections 3.3 and 4), and
+`m_ref` is computed from the dequantised `O_k` exactly as its encoder computes it.
+
+### Coordinates
+
+Coordinates 2 is the TRiGS/COLMAP convention the values are quantised in: y down. The
+capture is displayed rotated 180° about z: `(x, y, z) → (−x, −y, z)`, rotations
+pre-multiplied by `(x 0, y 0, z 1, w 0)`, and each higher-order SH coefficient of order
+`m` multiplied by `(−1)^|m|`. FrameDecoder applies all of it, so a reader of frames gets
+the space of coordinates 1. A renderer that evaluates the stored attributes applies
+`diag(−1, −1, 1)` as part of its model matrix and evaluates the harmonics with the view
+direction mirrored the same way. The flip is applied rather than baked in because baking
+it would change the SH codebook's values and lose the lossless import.
+
+### Import from Animated SOG
+
+`.asog` v1 → encoding 2 maps stream for stream, the quantised integers unchanged, with its
+streams' delta and byte-plane coding undone first:
+
+| `.asog` | VGS |
+|---|---|
+| `means.mins/maxs`, `mu`, `logsigma`, `motion` | `rigid_parameters` |
+| `scales`, `sh0`, `shN` codebooks | `rigid_scale_book`, `rigid_sh0_book`, `rigid_shn_book` |
+| `shpalette` | `rigid_sh_palette` |
+| `clips` (`global`, `local`, `render.fade*Frames`) | `rigid_clips`, frames as ticks |
+| `means`, `quats` + `quatmode`, `scales`, `sh0` + `opacity`, `shlabels` | 49–53 |
+| `mu` + `logsigma`, `anchor`, `omega`, `g`, `flags` | 54–64 |
+| `audio` | audio extra (type 3), `startTick` 0 |
+| `timeline.frameRate`, `totalFrames` | timebase, `frameCount`, `durationTicks` |
+
+The importer refuses what v1 forbids (static splats in a global group), a frame rate the
+timebase cannot hold exactly, and any value outside the ranges above, rather than clamp
+it. A `fadeCurve` other than smoothstep is imported as smoothstep, which is how every v1
+player shows it, with a warning. A chunk lasts 30 ticks unless told otherwise.
+
+## Encoding 3: bones and tracks, lossy
+
+**Status: draft.** `core/src/vgstracks.cpp` reads it (FrameDecoder, so every reader of
+frames plays it) and `core/src/vgslossy.cpp` writes it (`vgsencode --lossy`,
+`EncodeOptions::lossy`, `lossyChunk` for providers); no GPU (packed) reader evaluates it
+yet, and `isLossy()` tells such a renderer to ask for frames. Files written to a draft are
+not kept compatible.
+
+Encodings 0 and 2 keep what their source holds. Encoding 3 is what a writer chooses when it
+saves **lossy**: under half the size of the same capture in encoding 0, at a visible but
+small loss, and cheaper to play. On `ani_baila` (3 s, about 100,000 live splats per frame)
+it measured 12.5 MB against 27.5 MB (46%), PSNR 36.3 dB on the subject and 45.4 dB over
+the image against the encoding-0 frames, live splats within 0.8 mm of the source's (median;
+2.6 mm at p90). Opening a chunk costs about what encoding 0's does (37 against 43 ms on one
+thread), and a frame with SH 13.5 against 15.1 ms. Nothing in it is trained: the encoder
+fits it to the frames of an encoding-0 capture by least squares, about 6 s per chunk.
+(Linking tracks across chunks saved another 18% in a prototype, but made chunks depend on
+earlier ones; it was measured and left out.)
+
+A chunk stands alone, as in encoding 0: no chunk needs another, and the chunk table, entries
+of 80 bytes, means what it always means. Inside a chunk, every splat record of the source
+becomes one **track** with the same life, and the motion of all of them is carried by a few
+thousand **bones**, rigid bodies with a pose at every sample:
+
+- a track rides one bone: its position is a fixed point in the bone's frame, its rotation a
+  fixed rotation in that frame times a slow residual rotation;
+- its opacity, colour and residual rotation are uniform B-splines over the chunk's samples,
+  a handful of coefficients for the whole life, or one value when it barely changes;
+- its scale and higher-order SH are one value for the life, from codebooks shared by the
+  chunk.
+
+What changes against encoding 0: the header says `encoding` 3 (`coordinates` 1, 80-byte
+chunk entries, the 64 reserved bytes zero), and a chunk holds the attributes below instead of
+the trajectory ones. There is no temporal SH layer. Signature, metadata, extras, motion
+samples, policies, page records, codecs and digests are those of every other `.vgs`.
+
+### Chunk dictionary
+
+Group 0 has type 0, flags 0, `splats` 0, `intervals` the chunk's, `meshSamples` 0, the f64
+fields and reserved words zero. Of its counts, the first (static SH entries) is the SH
+palette size `P` (0 without SH), the sixth (position trajectories) the bone count `K`
+(1 to 65,536), and the rest zero. `S = intervals + 1` is the chunk's sample count.
+
+| ID | Name | Layer | Rows | Descriptor | Holds |
+|---:|---|---:|---|---|---|
+| 19 | `track_parameters` | 0 | 10 | kind 2, width 8, `16 16 16 16` | f64 values, below |
+| 20 | `bone_rotations` | 0 | `K * S` | kind 2, width 8, `21 21 21 1` | zigzag steps of the rotation vector, `x y z`, 0 |
+| 21 | `bone_positions` | 0 | `K * S` | kind 2, width 8, `21 21 21 1` | zigzag steps of the origin, `x y z`, 0 |
+| 22 | `track_scale_book` | 0 | 1..256 | kind 2, width 4, `16 16` | f32 log scales |
+| 23 | `track_color_book` | 0 | 1..256 | kind 2, width 4, `16 16` | f32 colour values |
+| 24 | `track_shn_book` | 1 | 1..256 | kind 2, width 4, `16 16` | f32 higher-order coefficients |
+| 25 | `track_sh_palette` | 1 | `P * coeffs` | kind 1, 3 columns | u8 index into `track_shn_book`, R G B |
+
+`track_parameters`, in order: `qLocal` (0), `qBoneRotation` (1), `qBonePosition` (2),
+`qRotation` (3), and for the rotation, opacity and colour splines in turn their degree and
+knot spacing in samples (4–9). The four steps are finite and positive; degrees are 1 or 2,
+spacings integers 1 to 255.
+
+Bone rows are bone-major, sample-minor: row `b * S + s`. Each holds the step from the
+previous sample, the first sample's from zero, so bone `b`'s integer rotation vector at
+sample `s` is the sum of its rows 0..s, times `qBoneRotation` radians, and its origin the
+same sum of `bone_positions` times `qBonePosition`. Every summed integer stays within ±2^40.
+The palette is laid out as in encoding 2: row `k * coeffs + j` is coefficient `j` of entry
+`k`, `coeffs` being 3, 8 or 15 for `shDegree` 1, 2 or 3. Without SH, attributes 24, 25 and
+81 are absent along with layer 1.
+
+### Track attributes
+
+Splat groups have type 1, flags 0, `intervals` the chunk's, every count, `meshSamples`, the
+f64 fields and reserved words zero; `splats` is the number of tracks. One row per track:
+
+| ID | Name | Layer | Descriptor | Fields per track |
+|---:|---|---:|---|---|
+| 72 | `track_lives` | 0 | kind 1, 2 columns | first interval `b`, end `e` [`b < e <= intervals`] |
+| 73 | `track_bones` | 0 | kind 2, width 4, `16 16` | bone [< K], 0 |
+| 74 | `track_locals` | 0 | kind 2, width 8, `21 21 21 1` | zigzag position in the bone's frame, `x y z`, 0 |
+| 75 | `track_rotations` | 0 | kind 1, 4 columns | `a b c`, `mode` [0..3] |
+| 76 | `track_scales` | 0 | kind 1, 3 columns | index into `track_scale_book` per axis |
+| 77 | `track_modes` | 0 | kind 1, 1 column | bit 0 rotation, bit 1 opacity, bit 2 colour constant; others 0 |
+| 81 | `track_sh_labels` | 1 | kind 2, width 4, `16 16` | palette entry [< P], 0 |
+
+and one row per spline coefficient, tracks in stored order and each track's coefficients in
+order:
+
+| ID | Name | Layer | Descriptor | Fields per coefficient |
+|---:|---|---:|---|---|
+| 78 | `track_rotation_coefs` | 0 | kind 2, width 8, `21 21 21 1` | zigzag rotation vector, `x y z`, 0 |
+| 79 | `track_opacity_coefs` | 0 | kind 1, 1 column | opacity × 255 |
+| 80 | `track_color_coefs` | 0 | kind 1, 3 columns | index into `track_color_book`, R G B |
+
+A track's spline of degree `d` and spacing `k` has one coefficient when its mode bit is set,
+and otherwise `floor(e / k) − floor(b / k) + d + 1`, the uniform B-splines that are not zero
+somewhere on the samples `b..e` it is drawn on; their sum over the group is the coefficient
+arrays' row count, which the reader checks. The optional normals (attribute 48) may follow a
+splat group, one row per track, defined in the track's own frame exactly as in encoding 0.
+Track order inside a group is the encoder's (by bone, then along a Morton curve through the
+local positions, is the default) and a reader must not rely on it.
+
+### Evaluating a track
+
+At sample time `u` in the chunk (`u = normalised time × intervals`), interval
+`i = min(floor(u), intervals − 1)` and fraction `f = u − i`, as for encoding 0. A track is
+active when `b <= i < e`; an inactive one keeps its index and is not drawn. For an active
+track on bone `β`, in double precision in the reference:
+
+    bone pose at sample s   q_s = exp(qBoneRotation × R[β, s]),  o_s = qBonePosition × T[β, s]
+    bone pose at u          q = slerp(q_i, q_{i+1}, f) along the shorter arc,  o = o_i + f (o_{i+1} − o_i)
+    position                o + rotate(q, qLocal × local)
+    rotation                q ⊗ base ⊗ res(r(u)),   r(u) = qRotation × spline(rotation coefs, u)
+    scale                   exp(track_scale_book[index]) per axis
+    opacity                 clamp(spline(opacity coefs, u) / 255, 0, 1)
+    colour                  spline(track_color_book[index] per channel, u); DC = (colour − 0.5) / 0.28209479177387814
+    SH                      coefficient j, channel ch: track_shn_book[palette[label * coeffs + j][ch]]
+
+`exp(v)` is the unit quaternion of rotation vector `v`: `xyz = v sin(θ/2) / θ`,
+`w = cos(θ/2)`, `θ = |v|` (`xyz = v / 2` when `θ < 1e-12`). `res(v)` is the quaternion
+`(v / 2, 1)` normalised, a rotation by about `|v|` for the small residuals tracks carry
+and no trigonometry per track and frame; an encoder takes `v = 2 xyz / w` with `w > 0`. `base` is the quaternion
+`w x y z` whose components other than the one at `mode` are `r = (code / 255 − 0.5) √2` for
+`a b c` in order, and the one at `mode` `√max(0, 1 − Σ r²)`. Slerp falls back to
+normalised linear interpolation when the two quaternions' dot product is at least
+0.9999995.
+
+A spline with one coefficient is that value everywhere. Otherwise, with `x = u / k`,
+`j0 = floor(b / k) − d` and coefficients `c_0 .. c_n`,
+
+    spline(c, u) = Σ_m c_m N_d(x − j0 − m)
+    N_1(x) = x on [0, 1), 2 − x on [1, 2), 0 elsewhere
+    N_2(x) = x² / 2 on [0, 1), (−2x² + 6x − 3) / 2 on [1, 2), (3 − x)² / 2 on [2, 3), 0 elsewhere
+
+over each component, where a colour coefficient is first replaced by its book value. Motion
+samples, when the capture has them, apply on top of all of this as in encoding 0.
+
+### Writing one
+
+The encoder reads an encoding-0 capture, chunk by chunk, at its samples:
+
+1. **Bones.** `K` centres by k-means over the records' positions at the middle of their
+   lives; each record starts on its nearest. Then a few rounds of: per sample, the rigid pose
+   of every bone by weighted Kabsch over the records on it that are alive; per record, its
+   position in its bone's frame averaged over its life, and the bone among the few nearest
+   whose poses reproduce its path best. Poses are quantised, the origin as the bone centre.
+2. **Tracks.** Rotation relative to the bone at mid-life as the base, the rest a rotation
+   vector; opacity, colour and that rotation vector fitted by least squares on the samples
+   of the life, a constant when no sample deviates from the mean by more than a tolerance.
+3. **Codebooks.** Scale and colour books by Lloyd iterations over all values of the chunk;
+   SH as the life's mean per record, clustered into a palette whose coefficients go through
+   the SH book.
+
+The measured configuration: 2,048 bones, `qLocal` 0.1 mm, `qBonePosition` 0.2 mm,
+`qBoneRotation` 0.05°, `qRotation` 0.5°; rotation degree 2 every 32 samples, opacity degree 1
+every 8, colour degree 1 every 16; constant below 3°, 0.04 opacity and 0.03 colour; a
+4,096-entry SH palette.
 
 ## Reading and writing one
 

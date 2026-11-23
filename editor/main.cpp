@@ -51,10 +51,11 @@ int main(int argc, char *argv[])
     QCommandLineOption smokeScreen("smoke-screen", "Maximize an automated preview on the specified screen index.", "index");
     QCommandLineOption exportOption("export-capture", "Export a .vgsproj to VGS or MINT without opening the editor window.", "output");
     QCommandLineOption uncompressedOption("uncompressed", "With --export-capture to a .vgs: store its pages uncompressed (quicker to read, larger).");
+    QCommandLineOption lossyOption("lossy", "With --export-capture to a .vgs: save it lossy, bones and tracks (under half the size, small visible loss).");
     QCommandLineOption tasksOption("process-tasks", "Export the .vgstask files given, one after another, without opening the editor window.");
     QCommandLineOption noMcp("no-mcp", "Start with MCP disabled, overriding the saved preference.");
     QCommandLineOption mcpDirectory("mcp-session-dir", "Directory for local MCP session discovery.", "directory");
-    parser.addOption(smoke);parser.addOption(playbackReport);parser.addOption(smokeScreen); parser.addOption(exportOption); parser.addOption(uncompressedOption); parser.addOption(tasksOption);
+    parser.addOption(smoke);parser.addOption(playbackReport);parser.addOption(smokeScreen); parser.addOption(exportOption); parser.addOption(uncompressedOption); parser.addOption(lossyOption); parser.addOption(tasksOption);
     parser.addOption(noMcp);parser.addOption(mcpDirectory);parser.process(a);
     if (parser.isSet(tasksOption)) {
         const auto paths=parser.positionalArguments();
@@ -81,6 +82,7 @@ int main(int argc, char *argv[])
         const QString output=parser.value(exportOption),extension=QFileInfo(output).suffix().toLower();
         if (extension!="vgs" && extension!="mint") {std::fprintf(stderr,"Choose a .vgs or .mint output.\n");return 2;}
         project.captureSettings.uncompressed=parser.isSet(uncompressedOption);
+        project.captureSettings.lossy=parser.isSet(lossyOption);
         try {
             int last=-1;QString lastMessage;const auto result=exportCaptureFile(project,output,[&](int percent,const QString &message) {
                 if (percent!=last || message!=lastMessage) {std::fprintf(stderr,"%d%% %s\n",percent,qPrintable(message));std::fflush(stderr);last=percent;lastMessage=message;}return true;

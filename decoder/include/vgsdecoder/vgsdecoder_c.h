@@ -126,6 +126,8 @@ VGS_DECODER_API uint64_t vgs_signed_bytes(const vgs_capture *);
 VGS_DECODER_API uint32_t vgs_version(const vgs_capture *);
 /** 1 when the pages are stored without entropy coding: the header says so per attribute. */
 VGS_DECODER_API int vgs_is_uncompressed(const vgs_capture *);
+/* 1 when saved lossy (bones and tracks): Packed buffers then need that encoding's shader. */
+VGS_DECODER_API int vgs_is_lossy(const vgs_capture *);
 
 /* ---- the timeline ---- */
 

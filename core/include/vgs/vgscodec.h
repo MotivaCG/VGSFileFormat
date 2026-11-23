@@ -135,6 +135,15 @@ enum Attribute : uint32_t {
   // reader that predates it refuses the capture instead of playing it in place.
   // See vgsframe.h (Motion) and FORMAT.md.
   MotionSamples,
+  // Encoding 3 (lossy, FORMAT.md "Encoding 3"): the chunk's bones, codebooks and
+  // quantisation steps. Refused in any other encoding, as encoding 0's are in it.
+  TrackParameters = 19,
+  BoneRotations,
+  BonePositions,
+  TrackScaleBook,
+  TrackColorBook,
+  TrackShnBook,
+  TrackShPalette,
   ScaleIndices = 32,
   PositionSamples,
   ShStaticIndices,
@@ -159,8 +168,25 @@ enum Attribute : uint32_t {
   // Optional: two bytes per splat, constant over the chunk: the splat's outward surface
   // normal in its own frame, for renderers that light splats. It turns with the splat, so
   // one code serves every sample. See encodeNormal and FORMAT.md.
-  Normals
+  Normals,
+  // Encoding 3: one row per track (a source record riding a bone), then one row per
+  // spline coefficient. 64..70 belong to the temporal experiment, hence the gap.
+  TrackLives = 72,
+  TrackBones,
+  TrackLocals,
+  TrackRotations,
+  TrackScales,
+  TrackModes,
+  TrackRotationCoefs,
+  TrackOpacityCoefs,
+  TrackColorCoefs,
+  TrackShLabels
 };
+// Which encoding an attribute belongs to: 3 for the track attributes, 0 for the rest
+// (motion samples and normals belong to both).
+inline bool isTrackAttribute(uint32_t id) {
+  return (id >= TrackParameters && id <= TrackShPalette) || (id >= TrackLives && id <= TrackShLabels);
+}
 inline float opacityScale(uint8_t code) { return std::exp2(-float(code) / 16.0f); }
 
 // A normal is stored in the splat's own axes ordered by scale index, shortest first (ties
@@ -359,7 +385,28 @@ struct EncodeOptions {
   // order, so model selection, file layout and callback order do not change. The queue
   // of chunks prepared ahead holds up to chunkThreads of them, outside chunkMemoryBudget.
   bool threadSafeProvider = false;
+  // Lossy: write encoding 3 (FORMAT.md, "Encoding 3"), bones and tracks fitted to the
+  // source's frames, instead of the source's own values. See LossyOptions.
+  bool lossy = false;
 };
+// How encoding 3 is fitted. The defaults are the configuration FORMAT.md measures.
+struct LossyOptions {
+  uint32_t bones = 2048, iterations = 5, candidates = 8, shPalette = 4096;
+  // Quantisation steps: metres and radians.
+  double qLocal = 1e-4, qBonePosition = 2e-4, qBoneRotation = 0.05 * 3.14159265358979323846 / 180,
+         qRotation = 0.5 * 3.14159265358979323846 / 180;
+  int rotationDegree = 2, rotationKnot = 32, opacityDegree = 1, opacityKnot = 8,
+      colorDegree = 1, colorKnot = 16;
+  // A spline that never leaves its mean by more than this is stored as one value.
+  double toleranceRotation = 3 * 3.14159265358979323846 / 180, toleranceOpacity = 0.04,
+         toleranceColor = 0.03;
+  // Fitting threads: 0 uses the hardware's, up to 16.
+  uint32_t threads = 0;
+};
+// One encoding-0 chunk, as decodeChunk or a provider holds it, refitted as encoding 3 at
+// the header's SH degree. Deterministic, so it can serve encodeSequence's provider.
+DecodedChunk lossyChunk(const DecodedChunk &source, uint32_t shDegree,
+                        const LossyOptions & = {});
 using Progress = std::function<bool(int done, int total)>;
 
 // Input is format-6 .mint. Output carries logical attributes only, no original

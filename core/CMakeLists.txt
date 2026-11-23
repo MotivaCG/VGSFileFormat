@@ -26,6 +26,8 @@ set(VGS_CORE_SHARED_SOURCES
     ${VGS_ENTROPY_SOURCES}
     ${core}/src/vgscontainer.cpp
     ${core}/src/vgsframe.cpp
+    ${core}/src/vgstracks.cpp
+    ${core}/src/vgstracks.h
     ${core}/src/mgscodec.cpp
     ${core}/src/vgsinternal.h
     ${core}/include/vgs/vgscodec.h
@@ -41,6 +43,7 @@ set(VGS_CORE_SHARED_SOURCES
 # Write one. Compiled only where VGS_AUTHORING is defined; vgskeys.h enforces that.
 set(VGS_CORE_AUTHORING_SOURCES
     ${core}/src/vgsencode.cpp
+    ${core}/src/vgslossy.cpp
     ${core}/crypto/vgssign.cpp
     ${core}/crypto/vgssign.h
     ${core}/crypto/vgskeys.h

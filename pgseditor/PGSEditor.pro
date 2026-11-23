@@ -48,8 +48,8 @@ SOURCES += $$EDITOR/viewport.cpp $$EDITOR/viewcube.cpp $$EDITOR/editortheme.cpp 
     $$EDITOR/gaussiannormals.cpp $$EDITOR/normalrigs.cpp $$EDITOR/exportcapture.cpp $$EDITOR/project.cpp \
     $$EDITOR/capturesettings.cpp $$EDITOR/captureworker.cpp $$EDITOR/packedchunk.cpp $$EDITOR/packedsource.cpp \
     $$EDITOR/playbackahead.cpp $$EDITOR/dependencies/mint/mintfile.cpp $$EDITOR/dependencies/mint/mintskinrecovery.cpp \
-    $$VGS_ROOT/decoder/src/vgsdecoder.cpp $$VGS_ROOT/core/src/vgscontainer.cpp $$VGS_ROOT/core/src/vgsframe.cpp \
-    $$VGS_ROOT/core/src/mgscodec.cpp $$VGS_ROOT/core/src/vgsencode.cpp $$VGS_ROOT/core/crypto/vgscrypto.cpp \
+    $$VGS_ROOT/decoder/src/vgsdecoder.cpp $$VGS_ROOT/core/src/vgscontainer.cpp $$VGS_ROOT/core/src/vgsframe.cpp $$VGS_ROOT/core/src/vgstracks.cpp \
+    $$VGS_ROOT/core/src/mgscodec.cpp $$VGS_ROOT/core/src/vgsencode.cpp $$VGS_ROOT/core/src/vgslossy.cpp $$VGS_ROOT/core/crypto/vgscrypto.cpp \
     $$VGS_ROOT/core/crypto/vgssign.cpp $$VGS_ROOT/core/crypto/tweetnacl.c
 HEADERS += $$EDITOR/viewport.h $$EDITOR/viewcube.h $$EDITOR/captureworker.h
 RESOURCES += $$EDITOR/resources.qrc

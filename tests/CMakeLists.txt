@@ -21,6 +21,16 @@ target_link_libraries(vgs_hybrid PRIVATE ${VGS_DECODER_LINK})
 vgs_apply_settings(vgs_hybrid)
 add_test(NAME hybrid_codecs COMMAND vgs_hybrid)
 
+# Lossy (encoding 3): built always, run on the capture below when there is one, or by hand
+# on any .vgs or .mint: vgs_lossy <source> <output.vgs>.
+add_executable(vgs_lossy lossy.cpp)
+target_include_directories(vgs_lossy PRIVATE ${VGS_CORE_INCLUDE_DIRS})
+target_link_libraries(vgs_lossy PRIVATE ${VGS_ENCODER_LINK} ${VGS_DECODER_LINK})
+vgs_apply_settings(vgs_lossy)
+if(EXISTS "${VGS_TEST_CAPTURE}")
+  add_test(NAME lossy_capture COMMAND vgs_lossy ${VGS_TEST_CAPTURE} ${CMAKE_CURRENT_BINARY_DIR}/lossy_capture.vgs)
+endif()
+
 add_executable(vgs_framepack framepack.cpp)
 target_link_libraries(vgs_framepack PRIVATE ${VGS_DECODER_LINK})
 vgs_apply_settings(vgs_framepack)
@@ -171,6 +181,8 @@ vgs_apply_settings(vgs_verify_source)
 add_test(NAME entropy_source_parity
          COMMAND vgs_verify_source ${VGS_TEST_MINT} ${fixture} ${search_fixture} ${split_fixture})
 set_tests_properties(entropy_source_parity PROPERTIES FIXTURES_REQUIRED "capture;capture_search;capture_split")
+
+add_test(NAME lossy COMMAND vgs_lossy ${VGS_TEST_MINT} ${CMAKE_CURRENT_BINARY_DIR}/lossy.vgs)
 
 add_test(NAME tamper COMMAND vgs_tamper ${fixture})
 set_tests_properties(tamper PROPERTIES FIXTURES_REQUIRED capture)

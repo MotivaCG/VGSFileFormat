@@ -165,7 +165,7 @@ private:
     void exportFrame();
     // A .vgstask beside the chosen output, and the queue that runs such tasks.
     void exportTask();
-    QString chooseExportDestination(const QString &title, bool *uncompressed);
+    QString chooseExportDestination(const QString &title, bool *uncompressed, bool *lossy);
     void processTasks();
     void showError(const QString &message);
     void updateRecentMenu();
