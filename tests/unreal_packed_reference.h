@@ -145,7 +145,109 @@ inline Float3 unpackNormal(uint32_t w) {
   return {x / l, y / l, z / l};
 }
 
+// ---- Encoding 3 (a lossy capture): VGSPacked.usf's MainTracksCS --------------------------
+
+// a * b, xyzw.
+inline Float4 quatMul(const Float4 &a, const Float4 &b) {
+  return {a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y, a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+          a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w, a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z};
+}
+
+// The uniform B-splines of FORMAT.md, Encoding 3.
+inline float splineBasis(uint32_t degree, float x) {
+  if (degree == 1u)
+    return x >= 0 && x < 1 ? x : x >= 1 && x < 2 ? 2 - x : 0.0f;
+  if (x >= 0 && x < 1) return 0.5f * x * x;
+  if (x >= 1 && x < 2) return 0.5f * (-2 * x * x + 6 * x - 3);
+  if (x >= 2 && x < 3) return 0.5f * (3 - x) * (3 - x);
+  return 0.0f;
+}
+
+// A spline of `width` components whose first coefficient is at `at`, at sample time u.
+inline void spline(const vgsb_packed_chunk &c, uint32_t at, uint32_t width, uint32_t degree, uint32_t knot,
+                   uint32_t first, bool constant, float u, float *out) {
+  for (uint32_t k = 0; k < width; ++k)
+    out[k] = constant ? c.track_coefs[at + k] : 0.0f;
+  if (constant)
+    return;
+  const float x = u / float(knot);
+  const int j0 = int(first / knot) - int(degree), fx = int(std::floor(x));
+  for (int j = fx - int(degree); j <= fx; ++j) {
+    const float w = splineBasis(degree, x - float(j));
+    const uint32_t m = uint32_t(j - j0);
+    for (uint32_t k = 0; k < width; ++k)
+      out[k] += w * c.track_coefs[at + m * width + k];
+  }
+}
+
+inline Record evaluateTrack(const vgsb_packed_chunk &c, const Instant &at, uint32_t index) {
+  Record r;
+  const uint32_t *w = c.tracks + size_t(index) * 16;
+  const uint32_t bone = w[0] & 0xFFFFu, first = (w[0] >> 16) & 255u, end = w[0] >> 24, mode = w[1] & 255u;
+  if (at.frame < first || at.frame >= end)
+    return r;
+  if (at.thinned && densityHash(index) >= at.densityThreshold)
+    return r;
+  r.alive = true;
+  const float u = std::min(std::max(float(at.frame) + at.alpha, float(first)), float(end));
+  const float *bq = basisAt(c, at, 0, bone), *bo = basisAt(c, at, 1, bone);
+  const Float4 boneQ = {bq[0], bq[1], bq[2], bq[3]};
+  const Float3 local = {asFloat(w[5]), asFloat(w[6]), asFloat(w[7])};
+  const Float3 turned = rotate(boneQ, local);
+  r.position = {bo[0] + turned.x, bo[1] + turned.y, bo[2] + turned.z};
+
+  const Float4 base = {asFloat(w[8]), asFloat(w[9]), asFloat(w[10]), asFloat(w[11])};
+  Float4 q = quatMul(boneQ, base);
+  if ((mode & 1u) == 0u) {
+    float v[3];
+    spline(c, w[2], 3, uint32_t(c.track_splines[0]), uint32_t(c.track_splines[1]), first, false, u, v);
+    // (v / 2, 1) normalised: the residual rotation (FORMAT.md, res).
+    const float n = 1.0f / std::sqrt(1.0f + 0.25f * (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]));
+    q = quatMul(q, {0.5f * v[0] * n, 0.5f * v[1] * n, 0.5f * v[2] * n, n});
+  }
+  const float length = std::max(std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w), 1e-20f);
+  r.rotation = {q.x / length, q.y / length, q.z / length, q.w / length};
+
+  float opacity = 0, colour[3];
+  spline(c, w[3], 1, uint32_t(c.track_splines[2]), uint32_t(c.track_splines[3]), first, (mode & 2u) != 0u, u, &opacity);
+  spline(c, w[4], 3, uint32_t(c.track_splines[4]), uint32_t(c.track_splines[5]), first, (mode & 4u) != 0u, u, colour);
+  opacity = std::min(std::max(opacity, 0.0f), 1.0f);
+  if (at.thinned)
+    opacity = 1.0f - std::pow(std::max(0.0f, 1.0f - opacity), at.densityExponent);
+  r.opacity = opacity;
+  const float C0 = 0.28209479177387814f;
+  r.dc = {(colour[0] - 0.5f) / C0 * at.gain + at.dcOffset, (colour[1] - 0.5f) / C0 * at.gain + at.dcOffset,
+          (colour[2] - 0.5f) / C0 * at.gain + at.dcOffset};
+  const float SmallestScale = 1e-6f;
+  r.scale = {std::max(asFloat(w[12]), SmallestScale), std::max(asFloat(w[13]), SmallestScale),
+             std::max(asFloat(w[14]), SmallestScale)};
+
+  if (w[15] & 0x10000u) {
+    // The code's axes come with it, shortest first, already ordered by scale.
+    const uint32_t code = w[15] & 0xFFFFu, a0 = (w[15] >> 17) & 3u, a1 = (w[15] >> 19) & 3u, a2 = (w[15] >> 21) & 3u;
+    const float cu = float(code & 255u) / 255.0f * 2 - 1, cv = float((code >> 9) & 127u) / 127.0f * 2 - 1;
+    const float px = (cu + cv) * 0.5f, py = (cu - cv) * 0.5f;
+    float z = std::max(0.0f, 1 - std::fabs(px) - std::fabs(py));
+    if ((code >> 8) & 1u) z = -z;
+    const float norm = std::max(std::sqrt(px * px + py * py + z * z), 1e-20f);
+    float n[3];
+    n[a1] = px / norm, n[a2] = py / norm, n[a0] = z / norm;
+    r.hasNormal = true;
+    r.normal = rotate(r.rotation, {n[0], n[1], n[2]});
+    r.normalWord = packNormal(r.normal);
+  }
+
+  const uint32_t label = w[1] >> 8;
+  for (int co = 0; co < c.sh_coefficients; ++co) {
+    const float *e = c.books + size_t(label * uint32_t(c.sh_coefficients) + uint32_t(co)) * 4;
+    r.sh[co] = {e[0] * at.gain, e[1] * at.gain, e[2] * at.gain};
+  }
+  return r;
+}
+
 inline Record evaluate(const vgsb_packed_chunk &c, const Instant &at, uint32_t index) {
+  if (c.encoding == 3)
+    return evaluateTrack(c, at, index);
   Record r;
   const uint32_t *A = c.splat_a + size_t(index) * 4, *B = c.splat_b + size_t(index) * 4,
                  *C = c.splat_c + size_t(index) * 4;

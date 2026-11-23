@@ -51,6 +51,11 @@ void evaluateTracks(const TrackChunk &, double normalized, bool includeSh, const
                     Frame *, size_t pieces, const FrameDecoder::Parallel &);
 void evaluateTrackPositions(const TrackChunk &, double normalized, const Motion *motion,
                             std::vector<float> *);
+// Every bone's pose between samples `interval` and `interval + 1`: rotations xyzw into
+// `rotations` (bones * 4), origins into `origins` (bones * 3). What a GPU evaluator takes as
+// its per-frame basis.
+void bonePosesAt(const TrackChunk &, uint64_t interval, float alpha, float *rotations,
+                 float *origins);
 
 // The uniform B-spline basis of FORMAT.md: N_1 and N_2 over their support.
 inline float splineBasis(int degree, float x) {

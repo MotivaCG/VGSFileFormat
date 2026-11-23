@@ -96,6 +96,21 @@ void FVGSSplatSource::UploadChunk_RenderThread(FRDGBuilder& GraphBuilder, const 
 		return GraphBuilder.ConvertToExternalBuffer(Buffer);
 	};
 	const uint64 Splats = C.splats;
+	ChunkBuffers.bLossy = C.encoding == 3;
+	if (ChunkBuffers.bLossy)
+	{
+		// Tracks, their coefficients and the SH palette; the normals ride in the track words.
+		ChunkBuffers.Tracks = Upload(TEXT("VGS.Tracks"), 16, C.tracks, C.track_words, 4);
+		ChunkBuffers.TrackCoefs = Upload(TEXT("VGS.TrackCoefs"), 4, C.track_coefs, C.track_coef_floats, 1);
+		ChunkBuffers.Books = Upload(TEXT("VGS.Books"), 16, C.books, C.book_floats, 4);
+		ChunkBuffers.bHasNormals = false;
+		for (uint64 T = 0; C.tracks && T < Splats && !ChunkBuffers.bHasNormals; ++T)
+		{
+			ChunkBuffers.bHasNormals = (C.tracks[T * 16 + 15] & 0x10000u) != 0u;
+		}
+		ChunkBuffers.Serial = C.serial;
+		return;
+	}
 	ChunkBuffers.SplatA = Upload(TEXT("VGS.SplatA"), 16, C.splat_a, Splats * 4, 4);
 	ChunkBuffers.SplatB = Upload(TEXT("VGS.SplatB"), 16, C.splat_b, Splats * 4, 4);
 	ChunkBuffers.SplatC = Upload(TEXT("VGS.SplatC"), 16, C.splat_c, Splats * 4, 4);
@@ -151,11 +166,61 @@ void FVGSSplatSource::Evaluate_RenderThread(FRDGBuilder& GraphBuilder, const FVG
 	FRDGBufferRef Basis = CreateStructuredBuffer(GraphBuilder, TEXT("VGS.Basis"), sizeof(FVector4f), uint32(FMath::Max(Frame->Basis.Num(), 1)),
 		Frame->Basis.GetData(), uint32(Frame->Basis.Num()) * sizeof(FVector4f));
 
-	FVGSPackedEvaluateCS::FParameters* P = GraphBuilder.AllocParameters<FVGSPackedEvaluateCS::FParameters>();
 	const auto Srv = [&GraphBuilder](const TRefCountPtr<FRDGPooledBuffer>& Buffer)
 	{
 		return GraphBuilder.CreateSRV(GraphBuilder.RegisterExternalBuffer(Buffer));
 	};
+	// Each record's normal, when the capture has them: one word per record, beside the records.
+	const auto NormalUav = [this, &GraphBuilder, NumSplats]()
+	{
+		if (ChunkBuffers.bHasNormals)
+		{
+			const uint64 NormalBytes = uint64(NumSplats) * sizeof(uint32);
+			if (!NormalBuffer.IsValid() || NormalBuffer->GetSize() < NormalBytes)
+			{
+				const uint32 Capacity = uint32(Align(NormalBytes, uint64(BufferGranularity)));
+				NormalBuffer = GraphBuilder.ConvertToExternalBuffer(
+					GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateStructuredDesc(sizeof(uint32), Capacity / sizeof(uint32)), TEXT("VGS.SplatNormals")));
+			}
+			FRDGBufferRef Normals = GraphBuilder.RegisterExternalBuffer(NormalBuffer);
+			GraphBuilder.UseInternalAccessMode(Normals);
+			return GraphBuilder.CreateUAV(Normals);
+		}
+		NormalBuffer = nullptr;
+		return GraphBuilder.CreateUAV(GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateStructuredDesc(sizeof(uint32), 1), TEXT("VGS.SplatNormals.Dummy")));
+	};
+	if (ChunkBuffers.bLossy)
+	{
+		FVGSTracksEvaluateCS::FParameters* T = GraphBuilder.AllocParameters<FVGSTracksEvaluateCS::FParameters>();
+		T->Tracks = Srv(ChunkBuffers.Tracks);
+		T->TrackCoefs = Srv(ChunkBuffers.TrackCoefs);
+		T->Books = Srv(ChunkBuffers.Books);
+		T->Basis = GraphBuilder.CreateSRV(Basis);
+		T->Splats = NumSplats;
+		T->Bones = uint32(C.bones);
+		T->Frame = Frame->Frame;
+		T->ShCoefficients = uint32(Coefficients);
+		T->SplinesA = FIntVector4(C.track_splines[0], C.track_splines[1], C.track_splines[2], C.track_splines[3]);
+		T->SplinesB = FIntVector4(C.track_splines[4], C.track_splines[5], 0, 0);
+		T->Alpha = Frame->Alpha;
+		T->Gain = Frame->Gain;
+		T->DcOffset = Frame->DcOffset;
+		T->Thinned = Frame->bThinned ? 1u : 0u;
+		T->DensityThreshold = Frame->DensityThreshold;
+		T->DensityExponent = Frame->DensityExponent;
+		T->SplatStride = Stride;
+		T->RWSplatBuffer = GraphBuilder.CreateUAV(Output);
+		T->HasNormals = ChunkBuffers.bHasNormals ? 1u : 0u;
+		T->RWNormalBuffer = NormalUav();
+		TShaderMapRef<FVGSTracksEvaluateCS> TracksShader(GetGlobalShaderMap(GMaxRHIFeatureLevel));
+		FComputeShaderUtils::AddPass(GraphBuilder, RDG_EVENT_NAME("VGS.EvaluateTracks %u", NumSplats), TracksShader, T,
+			FComputeShaderUtils::GetGroupCountWrapped(NumSplats, FVGSTracksEvaluateCS::ThreadGroupSize));
+		UploadedSplats = NumSplats;
+		SetLayout(NumSplats, Degree, Stride, false, nullptr);
+		return;
+	}
+
+	FVGSPackedEvaluateCS::FParameters* P = GraphBuilder.AllocParameters<FVGSPackedEvaluateCS::FParameters>();
 	P->SplatA = Srv(ChunkBuffers.SplatA);
 	P->SplatB = Srv(ChunkBuffers.SplatB);
 	P->SplatC = Srv(ChunkBuffers.SplatC);
@@ -195,27 +260,9 @@ void FVGSSplatSource::Evaluate_RenderThread(FRDGBuilder& GraphBuilder, const FVG
 	P->SplatStride = Stride;
 	P->RWSplatBuffer = GraphBuilder.CreateUAV(Output);
 
-	// Normals, when the capture has them: one word per record, beside the records.
 	P->Normals = Srv(ChunkBuffers.Normals);
 	P->HasNormals = ChunkBuffers.bHasNormals ? 1u : 0u;
-	if (ChunkBuffers.bHasNormals)
-	{
-		const uint64 NormalBytes = uint64(NumSplats) * sizeof(uint32);
-		if (!NormalBuffer.IsValid() || NormalBuffer->GetSize() < NormalBytes)
-		{
-			const uint32 Capacity = uint32(Align(NormalBytes, uint64(BufferGranularity)));
-			NormalBuffer = GraphBuilder.ConvertToExternalBuffer(
-				GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateStructuredDesc(sizeof(uint32), Capacity / sizeof(uint32)), TEXT("VGS.SplatNormals")));
-		}
-		FRDGBufferRef Normals = GraphBuilder.RegisterExternalBuffer(NormalBuffer);
-		GraphBuilder.UseInternalAccessMode(Normals);
-		P->RWNormalBuffer = GraphBuilder.CreateUAV(Normals);
-	}
-	else
-	{
-		NormalBuffer = nullptr;
-		P->RWNormalBuffer = GraphBuilder.CreateUAV(GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateStructuredDesc(sizeof(uint32), 1), TEXT("VGS.SplatNormals.Dummy")));
-	}
+	P->RWNormalBuffer = NormalUav();
 
 	TShaderMapRef<FVGSPackedEvaluateCS> Shader(GetGlobalShaderMap(GMaxRHIFeatureLevel));
 	FComputeShaderUtils::AddPass(GraphBuilder, RDG_EVENT_NAME("VGS.EvaluatePacked %u", NumSplats), Shader, P,

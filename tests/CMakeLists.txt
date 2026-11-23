@@ -29,6 +29,7 @@ target_link_libraries(vgs_lossy PRIVATE ${VGS_ENCODER_LINK} ${VGS_DECODER_LINK})
 vgs_apply_settings(vgs_lossy)
 if(EXISTS "${VGS_TEST_CAPTURE}")
   add_test(NAME lossy_capture COMMAND vgs_lossy ${VGS_TEST_CAPTURE} ${CMAKE_CURRENT_BINARY_DIR}/lossy_capture.vgs)
+  set_tests_properties(lossy_capture PROPERTIES FIXTURES_SETUP lossy)
 endif()
 
 add_executable(vgs_framepack framepack.cpp)
@@ -79,6 +80,9 @@ if(TARGET vgsbridge)
   set(VGS_TEST_CAPTURE "" CACHE FILEPATH "A .vgs capture for the tests that need a real one")
   if(VGS_TEST_CAPTURE AND EXISTS "${VGS_TEST_CAPTURE}")
     add_test(NAME plugin_unreal_packed COMMAND vgs_unreal_packed "${VGS_TEST_CAPTURE}")
+    # The same capture saved lossy (lossy_capture writes it): the tracks shader's twin.
+    add_test(NAME plugin_unreal_packed_lossy COMMAND vgs_unreal_packed ${CMAKE_CURRENT_BINARY_DIR}/lossy_capture.vgs)
+    set_tests_properties(plugin_unreal_packed_lossy PROPERTIES FIXTURES_REQUIRED lossy)
   endif()
 endif()
 

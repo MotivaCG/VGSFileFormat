@@ -10,6 +10,8 @@
 
 #include "packedchunk.h"
 #include "vgsdecoder/vgsdecoder.h"
+#include "vgscodec.h"
+#include "vgstracks.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -23,7 +25,8 @@ enum : uint32_t {
     RotationInitial, RotationDeltaLut, RotationDeltas, PositionTrajectories,
     ScaleIndices = 32, PositionSamples, ShStaticIndices, ShTemporalIndices, Lifetimes, RotationSamples,
     Sh0Terms, Sh0Base, OpacityTerms, RotationBase, RotationTerms, RotationRanks, PositionBase,
-    PositionTerms, PositionRanks, OpacityScales, Normals = 48
+    PositionTerms, PositionRanks, OpacityScales, Normals = 48,
+    TrackParameters = 19
 };
 // The numerical descriptor's kind for SH index planes: one block of rows per plane.
 constexpr uint32_t ShIndexPlanesKind = 3;
@@ -88,7 +91,7 @@ void need(const Bytes &bytes, uint64_t size) { if (bytes.size() < size) throw st
 uint64_t PackedChunk::bytes() const {
     uint64_t total = 0;
     for (const auto *v : {&splatA,&splatB,&splatC,&shStatic,&shTemporal,&positionTerms,&rotationTerms,&positionSamples,&rotationSamples,&normals}) total += v->size()*4;
-    return total + (books.size() + luts.size())*4 + lifetimes.size();
+    return total + (books.size() + luts.size() + trackWords.size() + trackCoefs.size())*4 + lifetimes.size();
 }
 
 PackedInstant packedInstant(const PackedChunk &chunk, uint32_t sampleA, float alpha) {
@@ -103,6 +106,12 @@ PackedInstant packedInstant(const PackedChunk &chunk, uint32_t sampleA, float al
 
 PackedBasisLayout basisLayout(const PackedChunk &chunk) {
     PackedBasisLayout layout;
+    if (chunk.lossy) {
+        // The bones' rotations, then their origins.
+        layout.sh0 = int(chunk.bones);
+        layout.opacity = layout.rotation = layout.total = int(2*chunk.bones);
+        return layout;
+    }
     layout.position = 0;
     layout.sh0 = int(chunk.positionEntries);
     layout.opacity = layout.sh0 + int(chunk.sh0Entries);
@@ -116,6 +125,15 @@ void evaluateBasis(const PackedChunk &c, const PackedInstant &at, std::vector<fl
     const auto layout = basisLayout(c);
     texels->assign(size_t(std::max(1, layout.total)) * 4, 0.f);
     float *out = texels->data();
+    if (c.lossy) {
+        std::vector<float> rotations(size_t(c.bones*4)), origins(size_t(c.bones*3));
+        vgs::detail::bonePosesAt(*c.tracks, at.frame, at.alpha, rotations.data(), origins.data());
+        for (uint64_t b = 0; b < c.bones; ++b) {
+            for (int k = 0; k < 4; ++k) out[b*4 + k] = rotations[b*4 + k];
+            for (int k = 0; k < 3; ++k) out[(layout.sh0 + b)*4 + k] = origins[b*3 + k];
+        }
+        return;
+    }
     const uint64_t samples = c.samples, intervals = c.intervals, frame = at.frame;
     const float alpha = at.alpha;
     for (uint64_t i = 0; i < c.positionEntries; ++i) {
@@ -150,6 +168,61 @@ void evaluateBasis(const PackedChunk &c, const PackedInstant &at, std::vector<fl
     }
 }
 
+namespace {
+// Encoding 3: the core's track model (vgstracks.h) validates and dequantises the chunk; this
+// lays it out in words for a shader.
+std::shared_ptr<PackedChunk> packTracks(const vgsdec::ChunkData &data, const std::vector<Group> &groups, unsigned shDegree) {
+    std::vector<std::map<std::string, vgs::Bytes>> named(groups.size());
+    std::vector<vgs::detail::TrackSource> sources(groups.size());
+    for (size_t g = 0; g < groups.size(); ++g) {
+        for (const auto &kv : groups[g].arrays) named[g][vgs::attributeName(kv.first)] = kv.second;
+        auto &s = sources[g];
+        s.splats = data.groups[g].splats; s.intervals = data.groups[g].intervals; s.arrays = &named[g];
+        for (int k = 0; k < 6; ++k) s.counts[size_t(k)] = data.groups[g].counts[k];
+    }
+    auto model = vgs::detail::buildTrackChunk(sources, false);
+    const auto &t = *model;
+    auto out = std::make_shared<PackedChunk>();
+    PackedChunk &c = *out;
+    c.lossy = true; c.chunkIndex = data.chunkIndex;
+    c.intervals = t.intervals; c.samples = t.intervals + 1; c.splats = t.tracks; c.bones = t.bones;
+    for (int k = 0; k < 3; ++k) { c.trackDegree[k] = t.degree[k]; c.trackKnot[k] = t.knot[k]; }
+    c.coefficients = shDegree ? t.shCoefficients : 0;
+    c.hasSh = c.coefficients > 0;
+    c.groupCount = 1; c.groupA[0] = float(t.tracks);
+    const uint32_t rotationFloats = uint32_t(t.rotationCoefs.size()), opacityFloats = uint32_t(t.opacityCoefs.size());
+    c.trackCoefs.reserve(t.rotationCoefs.size() + t.opacityCoefs.size() + t.colorCoefs.size());
+    c.trackCoefs.insert(c.trackCoefs.end(), t.rotationCoefs.begin(), t.rotationCoefs.end());
+    c.trackCoefs.insert(c.trackCoefs.end(), t.opacityCoefs.begin(), t.opacityCoefs.end());
+    c.trackCoefs.insert(c.trackCoefs.end(), t.colorCoefs.begin(), t.colorCoefs.end());
+    if (c.trackCoefs.empty()) c.trackCoefs.assign(4, 0.f);
+    c.trackWords.assign(size_t(t.tracks*16), 0);
+    for (uint64_t i = 0; i < t.tracks; ++i) {
+        uint32_t *w = &c.trackWords[size_t(i*16)];
+        w[0] = t.bone[i] | (uint32_t(t.first[i]) << 16) | (uint32_t(t.end[i]) << 24);
+        w[1] = t.modes[i] | ((c.hasSh ? t.shLabel[i] : 0u) << 8);
+        w[2] = t.rotationAt[i]*3; w[3] = rotationFloats + t.opacityAt[i]; w[4] = rotationFloats + opacityFloats + t.colorAt[i]*3;
+        for (int k = 0; k < 3; ++k) { w[5+k] = bits(t.local[i*3+k]); w[12+k] = bits(t.scale[i*3+k]); }
+        for (int k = 0; k < 4; ++k) w[8+k] = bits(t.base[i*4+k]);
+        if (!t.normals.empty()) {
+            int axes[3];
+            vgs::normalAxes(&t.scaleIndices[i*3], axes);
+            w[15] = t.normals[i*2] | (uint32_t(t.normals[i*2+1]) << 8) | 0x10000u |
+                    (uint32_t(axes[0]) << 17) | (uint32_t(axes[1]) << 19) | (uint32_t(axes[2]) << 21);
+        }
+    }
+    if (c.hasSh) {
+        const size_t texels = t.palette.size()/3;
+        c.books.assign(texels*4, 0.f);
+        for (size_t e = 0; e < texels; ++e) for (int k = 0; k < 3; ++k) c.books[e*4 + k] = t.palette[e*3 + k];
+    }
+    if (c.books.empty()) c.books.assign(4, 0.f);
+    for (auto *v : {&c.positionTerms,&c.rotationTerms,&c.positionSamples,&c.rotationSamples,&c.shStatic,&c.shTemporal}) v->assign(2, 0);
+    c.tracks = std::move(model);
+    return out;
+}
+}
+
 std::shared_ptr<PackedChunk> packChunk(const vgsdec::ChunkData &data, unsigned shDegree) {
     if (data.groupCount < 2) throw std::runtime_error("packed chunk: no splat groups");
     if (data.groupCount - 1 > size_t(PackedChunk::MaxGroups)) throw std::runtime_error("packed chunk: too many groups");
@@ -174,6 +247,7 @@ std::shared_ptr<PackedChunk> packChunk(const vgsdec::ChunkData &data, unsigned s
         } else std::memcpy(dest.data() + page.firstRow*stride, page.data, size_t(page.rows*stride));
     }
 
+    if (groups[0].arrays.count(TrackParameters)) return packTracks(data, groups, shDegree);
     auto out = std::make_shared<PackedChunk>();
     PackedChunk &c = *out;
     const auto &shared = data.groups[0];

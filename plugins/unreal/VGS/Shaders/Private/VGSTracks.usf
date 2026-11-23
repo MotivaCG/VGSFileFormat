@@ -1,0 +1,218 @@
+// Evaluates a packed chunk of a lossy capture (FORMAT.md, Encoding 3: bones and tracks) at
+// one instant into the float splat records Epic's Gaussian Splat renderer reads: one thread
+// per track of the chunk, alive or not.
+//
+// Per chunk the tracks (16 words each, editor/packedchunk.h says which), every spline's
+// coefficients and the SH palette are uploaded; per frame only the basis changes, the
+// bones' poses at the instant (Bones rotations, then Bones origins). Tracks that are not
+// alive at the instant, or that Density thins out, are written with no size and no opacity.
+//
+// tests/unreal_packed_reference.h (evaluateTrack) is its C++ twin, line for line, and is what
+// tests/unreal_packed.cpp checks against the CPU evaluation: change both.
+
+#include "/Engine/Private/Common.ush"
+#include "/Engine/Private/ComputeShaderUtils.ush"
+#define GPU_SIMULATION 1
+#include "/Plugin/VGS/Shared/VGSSplatShared.h"
+
+StructuredBuffer<uint4> Tracks;      // four uint4 per track
+StructuredBuffer<float> TrackCoefs;  // every spline's coefficients
+StructuredBuffer<float4> Books;      // the SH palette: one texel per entry and coefficient
+StructuredBuffer<float4> Basis;      // the bones' rotations, then their origins
+
+uint Splats;
+uint Bones;
+uint Frame;
+uint ShCoefficients;
+int4 SplinesA; // rotation degree, knot; opacity degree, knot
+int4 SplinesB; // colour degree, knot
+float Alpha;
+
+float Gain;
+float DcOffset;
+uint Thinned;
+uint DensityThreshold;
+float DensityExponent;
+
+uint SplatStride;
+RWByteAddressBuffer RWSplatBuffer;
+uint HasNormals;
+RWStructuredBuffer<uint> RWNormalBuffer;
+
+float4 QuatMul(float4 A, float4 B)
+{
+	return float4(A.w * B.xyz + B.w * A.xyz + cross(A.xyz, B.xyz), A.w * B.w - dot(A.xyz, B.xyz));
+}
+
+float3 RotateByQuat(float4 Q, float3 V)
+{
+	const float3 T = 2.0f * cross(Q.xyz, V);
+	return V + Q.w * T + cross(Q.xyz, T);
+}
+
+uint PackNormal(float3 N)
+{
+	const float L1 = max(abs(N.x) + abs(N.y) + abs(N.z), 1e-20f);
+	float2 P = N.xy / L1;
+	if (N.z < 0.0f)
+	{
+		P = (1.0f - abs(P.yx)) * select(P.xy >= 0.0f, 1.0f, -1.0f);
+	}
+	const uint2 Q = uint2(saturate(P * 0.5f + 0.5f) * 65534.0f + 0.5f) + 1u;
+	return Q.x | (Q.y << 16);
+}
+
+uint DensityHash(uint Record)
+{
+	uint X = Record * 0x9E3779B1u;
+	X ^= X >> 16;
+	X *= 0x85EBCA6Bu;
+	X ^= X >> 13;
+	X *= 0xC2B2AE35u;
+	X ^= X >> 16;
+	return X;
+}
+
+// The uniform B-splines of FORMAT.md.
+float SplineBasis(uint Degree, float X)
+{
+	if (Degree == 1u)
+	{
+		return X >= 0.0f && X < 1.0f ? X : (X >= 1.0f && X < 2.0f ? 2.0f - X : 0.0f);
+	}
+	if (X >= 0.0f && X < 1.0f) return 0.5f * X * X;
+	if (X >= 1.0f && X < 2.0f) return 0.5f * (-2.0f * X * X + 6.0f * X - 3.0f);
+	if (X >= 2.0f && X < 3.0f) return 0.5f * (3.0f - X) * (3.0f - X);
+	return 0.0f;
+}
+
+// A spline of three components whose first coefficient is at At, at sample time U.
+float3 Spline3(uint At, uint Degree, uint Knot, uint First, bool Constant, float U)
+{
+	if (Constant)
+	{
+		return float3(TrackCoefs[At], TrackCoefs[At + 1u], TrackCoefs[At + 2u]);
+	}
+	const float X = U / float(Knot);
+	const int J0 = int(First / Knot) - int(Degree);
+	const int Fx = int(floor(X));
+	float3 V = 0;
+	for (int J = Fx - int(Degree); J <= Fx; ++J)
+	{
+		const float W = SplineBasis(Degree, X - float(J));
+		const uint M = uint(J - J0);
+		V += W * float3(TrackCoefs[At + M * 3u], TrackCoefs[At + M * 3u + 1u], TrackCoefs[At + M * 3u + 2u]);
+	}
+	return V;
+}
+
+float Spline1(uint At, uint Degree, uint Knot, uint First, bool Constant, float U)
+{
+	if (Constant)
+	{
+		return TrackCoefs[At];
+	}
+	const float X = U / float(Knot);
+	const int J0 = int(First / Knot) - int(Degree);
+	const int Fx = int(floor(X));
+	float V = 0;
+	for (int J = Fx - int(Degree); J <= Fx; ++J)
+	{
+		V += SplineBasis(Degree, X - float(J)) * TrackCoefs[At + uint(J - J0)];
+	}
+	return V;
+}
+
+void WriteInactive(uint Offset)
+{
+	RWSplatBuffer.Store3(Offset + FVGSSplatShared::EFloat_PositionOffset, asuint(float3(0, 0, 0)));
+	RWSplatBuffer.Store3(Offset + FVGSSplatShared::EFloat_ScaleOffset, asuint(float3(0, 0, 0)));
+	RWSplatBuffer.Store4(Offset + FVGSSplatShared::EFloat_RotationOffset, asuint(float4(0, 0, 0, 1)));
+	RWSplatBuffer.Store4(Offset + FVGSSplatShared::EFloat_ColorOpacityOffset, asuint(float4(0, 0, 0, 0)));
+}
+
+[numthreads(THREADGROUP_SIZE, 1, 1)]
+void MainCS(uint3 GroupId : SV_GroupID, uint GroupThreadIndex : SV_GroupIndex)
+{
+	const uint Index = GetUnWrappedDispatchThreadId(GroupId, GroupThreadIndex, THREADGROUP_SIZE);
+	if (Index >= Splats)
+	{
+		return;
+	}
+	const uint Offset = Index * SplatStride;
+	const uint4 W0 = Tracks[Index * 4u];      // bone | first | end, modes | SH entry, coefficient starts
+	const uint4 W1 = Tracks[Index * 4u + 1u]; // colour start, position in the bone's frame
+	const uint4 W2 = Tracks[Index * 4u + 2u]; // base rotation
+	const uint4 W3 = Tracks[Index * 4u + 3u]; // scale, normal
+	const uint Bone = W0.x & 0xFFFFu;
+	const uint First = (W0.x >> 16) & 255u;
+	const uint End = W0.x >> 24;
+	const uint Mode = W0.y & 255u;
+	if (Frame < First || Frame >= End || (Thinned != 0u && DensityHash(Index) >= DensityThreshold))
+	{
+		WriteInactive(Offset);
+		if (HasNormals != 0u)
+		{
+			RWNormalBuffer[Index] = 0u;
+		}
+		return;
+	}
+	const float U = clamp(float(Frame) + Alpha, float(First), float(End));
+	const float4 BoneQ = Basis[Bone];
+	const float3 P = Basis[Bones + Bone].xyz + RotateByQuat(BoneQ, asfloat(W1.yzw));
+
+	float4 Q = QuatMul(BoneQ, asfloat(W2));
+	if ((Mode & 1u) == 0u)
+	{
+		const float3 V = Spline3(W0.z, uint(SplinesA.x), uint(SplinesA.y), First, false, U);
+		// (v / 2, 1) normalised: the residual rotation (FORMAT.md, res).
+		const float N = rsqrt(1.0f + 0.25f * dot(V, V));
+		Q = QuatMul(Q, float4(0.5f * V * N, N));
+	}
+	Q = Q / max(length(Q), 1e-20f);
+
+	float Opacity = saturate(Spline1(W0.w, uint(SplinesA.z), uint(SplinesA.w), First, (Mode & 2u) != 0u, U));
+	const float3 Colour = Spline3(W1.x, uint(SplinesB.x), uint(SplinesB.y), First, (Mode & 4u) != 0u, U);
+	if (Thinned != 0u)
+	{
+		Opacity = 1.0f - pow(max(0.0f, 1.0f - Opacity), DensityExponent);
+	}
+	const float3 Sh0 = (Colour - 0.5f) / 0.28209479177387814f;
+	const float SmallestScale = 1e-6f;
+	const float3 Scale = max(asfloat(W3.xyz), SmallestScale);
+
+	if (HasNormals != 0u)
+	{
+		uint Word = 0u;
+		if ((W3.w & 0x10000u) != 0u)
+		{
+			// The code's axes come with it, shortest first, already ordered by scale.
+			const uint Code = W3.w & 0xFFFFu;
+			const uint A0 = (W3.w >> 17) & 3u, A1 = (W3.w >> 19) & 3u, A2 = (W3.w >> 21) & 3u;
+			const float Cu = float(Code & 255u) / 255.0f * 2.0f - 1.0f;
+			const float Cv = float((Code >> 9) & 127u) / 127.0f * 2.0f - 1.0f;
+			const float Px = (Cu + Cv) * 0.5f;
+			const float Py = (Cu - Cv) * 0.5f;
+			float Z = max(0.0f, 1.0f - abs(Px) - abs(Py));
+			Z = ((Code >> 8) & 1u) != 0u ? -Z : Z;
+			const float Norm = max(sqrt(Px * Px + Py * Py + Z * Z), 1e-20f);
+			float3 Local = 0;
+			Local[A1] = Px / Norm;
+			Local[A2] = Py / Norm;
+			Local[A0] = Z / Norm;
+			Word = PackNormal(RotateByQuat(Q, Local));
+		}
+		RWNormalBuffer[Index] = Word;
+	}
+
+	RWSplatBuffer.Store3(Offset + FVGSSplatShared::EFloat_PositionOffset, asuint(P));
+	RWSplatBuffer.Store3(Offset + FVGSSplatShared::EFloat_ScaleOffset, asuint(Scale));
+	RWSplatBuffer.Store4(Offset + FVGSSplatShared::EFloat_RotationOffset, asuint(Q));
+	RWSplatBuffer.Store4(Offset + FVGSSplatShared::EFloat_ColorOpacityOffset, asuint(float4(Sh0 * Gain + DcOffset, Opacity)));
+
+	const uint Label = W0.y >> 8;
+	for (uint Co = 0u; Co < ShCoefficients; ++Co)
+	{
+		RWSplatBuffer.Store3(Offset + FVGSSplatShared::EFloat_Stride + Co * 12u, asuint(Books[Label * ShCoefficients + Co].xyz * Gain));
+	}
+}

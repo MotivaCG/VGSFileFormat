@@ -418,6 +418,16 @@ ChunkHolder *makeHolder(std::shared_ptr<const PackedChunk> data) {
   h->lut_floats = c.luts.size();
   h->normals = c.normals.empty() ? nullptr : c.normals.data();
   h->normal_words = c.normals.size();
+  h->encoding = c.lossy ? 3 : 0;
+  for (int k = 0; k < 3; ++k) {
+    h->track_splines[k * 2] = c.trackDegree[k];
+    h->track_splines[k * 2 + 1] = c.trackKnot[k];
+  }
+  h->bones = c.bones;
+  h->tracks = c.trackWords.empty() ? nullptr : c.trackWords.data();
+  h->track_words = c.trackWords.size();
+  h->track_coefs = c.trackCoefs.empty() ? nullptr : c.trackCoefs.data();
+  h->track_coef_floats = c.trackCoefs.size();
   h->bytes = c.bytes();
   h->data = std::move(data);
   return h;

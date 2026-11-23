@@ -14,7 +14,7 @@ import sys
 
 import numpy as np
 
-API_VERSION = 5
+API_VERSION = 6
 
 _c_float_p = ctypes.POINTER(ctypes.c_float)
 

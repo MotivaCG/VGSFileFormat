@@ -860,9 +860,11 @@ player shows it, with a warning. A chunk lasts 30 ticks unless told otherwise.
 
 **Status: draft.** `core/src/vgstracks.cpp` reads it (FrameDecoder, so every reader of
 frames plays it) and `core/src/vgslossy.cpp` writes it (`vgsencode --lossy`,
-`EncodeOptions::lossy`, `lossyChunk` for providers); no GPU (packed) reader evaluates it
-yet, and `isLossy()` tells such a renderer to ask for frames. Files written to a draft are
-not kept compatible.
+`EncodeOptions::lossy`, `lossyChunk` for providers). On the GPU, vgsbridge packs its chunks
+(`vgsb_packed_chunk.encoding` 3, API 6) and the Unreal plugin evaluates them
+(`VGSTracks.usf`); the editor's packed viewport and the web viewer do not yet, and
+`isLossy()` tells such a renderer to ask for frames. Files written to a draft are not kept
+compatible.
 
 Encodings 0 and 2 keep what their source holds. Encoding 3 is what a writer chooses when it
 saves **lossy**: under half the size of the same capture in encoding 0, at a visible but

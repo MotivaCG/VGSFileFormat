@@ -15,6 +15,7 @@
 #include <vector>
 
 namespace vgsdec { struct ChunkData; }
+namespace vgs { namespace detail { struct TrackChunk; } }
 
 // A chunk the decoder prepared in Packed mode, turned into the texel arrays the viewport's
 // packed splat shader reads (Viewport, packedRecord). The decoder's buffers are one per
@@ -60,6 +61,23 @@ struct PackedChunk {
     // (A's fourth word), so a reader decodes it (vgs::decodeNormal) and turns it by the
     // splat's rotation at the instant.
     std::vector<uint32_t> normals;
+
+    // Encoding 3 (a lossy capture: bones and tracks, FORMAT.md): set instead of everything
+    // above but `books` (the SH palette, one RGBA texel per entry and coefficient) and
+    // `normals` (empty: the normal rides in the track words). Sixteen words per track:
+    //   0  bone | first interval << 16 | end << 24     1  spline modes | SH entry << 8
+    //   2  first rotation coefficient (in floats)     3  first opacity    4  first colour
+    //   5-7  position in the bone's frame              8-11  base rotation xyzw
+    //   12-14  scale                                   15  normal code | 1 << 16 | its axes << 17
+    // all floats as their bits. trackCoefs holds every spline's coefficients, the colour ones
+    // as colours. The basis is the bones' poses at the instant: `bones` rotations (xyzw),
+    // then `bones` origins.
+    bool lossy = false;
+    uint64_t bones = 0;
+    int trackDegree[3] = {}, trackKnot[3] = {};   // rotation, opacity, colour splines
+    std::vector<uint32_t> trackWords;
+    std::vector<float> trackCoefs;
+    std::shared_ptr<const vgs::detail::TrackChunk> tracks;
 
     // The shared tables, kept to evaluate the basis at each instant.
     std::vector<uint8_t> positionTrajectories, sh0Trajectories, opacityTrajectories, rotationInitial, rotationDeltas;

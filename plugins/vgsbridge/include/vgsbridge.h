@@ -73,7 +73,7 @@ extern "C" {
 
 /* Bumped whenever a struct below or a signature changes, so a stale add-on refuses to load
  * a newer library rather than read its structs wrongly. */
-#define VGSB_API_VERSION 5
+#define VGSB_API_VERSION 6
 
 typedef struct vgsb_player vgsb_player;
 
@@ -275,6 +275,21 @@ typedef struct vgsb_packed_chunk {
    * instant. Added after `bytes`, which counts it, so the fields before keep their places. */
   const uint32_t *normals;
   uint64_t normal_words;
+  /* Added in version 6. 0, or 3 for a lossy capture (FORMAT.md, Encoding 3: bones and
+   * tracks), whose chunks fill none of the per-splat arrays above. Instead, per track, 16
+   * words (`tracks`; editor/packedchunk.h, PackedChunk::trackWords, says which), every
+   * spline's coefficients in `track_coefs`, the SH palette in `books` (one RGBA texel per
+   * entry and coefficient) and per frame the bones' poses as the basis: `bones` rotations
+   * (xyzw) from basis_offset[0], `bones` origins from basis_offset[1]. The splines' degree
+   * and knot spacing, rotation then opacity then colour, are in `track_splines`.
+   * tests/unreal_packed_reference.h evaluates a track as a shader does. */
+  int32_t encoding;
+  int32_t track_splines[6];
+  int32_t reserved_tracks;
+  uint64_t bones;
+  const uint32_t *tracks;
+  const float *track_coefs;
+  uint64_t track_words, track_coef_floats;
 } vgsb_packed_chunk;
 
 typedef struct vgsb_packed_frame {

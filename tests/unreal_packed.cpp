@@ -75,7 +75,8 @@ Errors compare(const vgsb_frame &f, const vgsb_packed_frame &p, double extent) {
     e.scale = std::max({e.scale, relative(r.scale.x, scl[0]), relative(r.scale.y, scl[1]), relative(r.scale.z, scl[2])});
     e.dc = std::max({e.dc, std::fabs(double(r.dc.x - rad[0])), std::fabs(double(r.dc.y - rad[1])), std::fabs(double(r.dc.z - rad[2]))});
     e.opacity = std::max(e.opacity, std::fabs(double(r.opacity - rad[3])));
-    require((f.normals != nullptr) == (c.normals != nullptr), "only one path carries normals");
+    // A lossy chunk carries its normals in the track words, not in `normals`.
+    require(c.encoding == 3 || (f.normals != nullptr) == (c.normals != nullptr), "only one path carries normals");
     if (f.normals) {
       require(r.hasNormal, "a live splat without a normal in a capture that has them");
       const float *n = f.normals + j * 3;

@@ -24,6 +24,7 @@ once keep their 30 fps — see *State* below.
 VGS/                         the plugin as it goes into a project's Plugins folder
   VGS.uplugin                Win64 only; needs no other plugin
   Shaders/Private/VGSPacked.usf  evaluates a packed chunk at an instant, on the GPU
+  Shaders/Private/VGSTracks.usf  the same for a lossy capture (FORMAT.md, Encoding 3)
   Shaders/Private/SplatRenderer/ Epic's renderer shaders, copied (EPIC_RENDERER_COPY.md)
   Shaders/Shared/            Epic's record layout and constants, copied (C++ and HLSL)
   Resources/InverseToneCurve Epic's inverse tone curve LUTs, as data the copy builds textures from
@@ -142,7 +143,11 @@ only its own sources; Epic's plugin, where it is enabled, draws its assets untou
   straight into the buffer it draws from. Records not alive at the instant, or thinned out
   by *Density*, get no size. This is the one place the plugin knows the format: how to read
   a packed chunk, as the web viewer's shader does; decompressing and authenticating stay in
-  the bridge.
+  the bridge. A capture saved **lossy** (bones and tracks) packs differently: per chunk its
+  tracks and their spline coefficients, per frame the bones' poses as the basis, and
+  `VGSTracks.usf` writes the same records from them (`vgsb_packed_chunk.encoding` 3).
+  `tests/unreal_packed.cpp` checks both shaders' C++ twins (`plugin_unreal_packed`,
+  `plugin_unreal_packed_lossy`).
 - **Time** runs with the world's (pause and time dilation apply), from *Phase*, at *Play
   Rate*, looped as the add-on loops, and is **snapped to the capture's frames**. The game's
   frame times are not the capture's, and the bridge decodes ahead exactly the instants it

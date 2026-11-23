@@ -59,3 +59,41 @@ class FVGSPackedEvaluateCS : public FGlobalShader
 	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters);
 	static void ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment);
 };
+
+/**
+ * The same for a lossy capture (encoding 3: bones and tracks), whose chunks hold tracks
+ * instead (Shaders/Private/VGSTracks.usf says how). One thread per track.
+ */
+class FVGSTracksEvaluateCS : public FGlobalShader
+{
+	DECLARE_EXPORTED_GLOBAL_SHADER(FVGSTracksEvaluateCS, VGSSHADERS_API);
+	SHADER_USE_PARAMETER_STRUCT(FVGSTracksEvaluateCS, FGlobalShader);
+
+	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
+		SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint4>, Tracks)
+		SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float>, TrackCoefs)
+		SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float4>, Books)
+		SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float4>, Basis)
+		SHADER_PARAMETER(uint32, Splats)
+		SHADER_PARAMETER(uint32, Bones)
+		SHADER_PARAMETER(uint32, Frame)
+		SHADER_PARAMETER(uint32, ShCoefficients)
+		SHADER_PARAMETER(FIntVector4, SplinesA)
+		SHADER_PARAMETER(FIntVector4, SplinesB)
+		SHADER_PARAMETER(float, Alpha)
+		SHADER_PARAMETER(float, Gain)
+		SHADER_PARAMETER(float, DcOffset)
+		SHADER_PARAMETER(uint32, Thinned)
+		SHADER_PARAMETER(uint32, DensityThreshold)
+		SHADER_PARAMETER(float, DensityExponent)
+		SHADER_PARAMETER(uint32, SplatStride)
+		SHADER_PARAMETER_RDG_BUFFER_UAV(RWByteAddressBuffer, RWSplatBuffer)
+		SHADER_PARAMETER(uint32, HasNormals)
+		SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<uint>, RWNormalBuffer)
+	END_SHADER_PARAMETER_STRUCT()
+
+	static constexpr int32 ThreadGroupSize = 64;
+
+	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters);
+	static void ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment);
+};

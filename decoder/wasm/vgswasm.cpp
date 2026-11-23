@@ -292,7 +292,8 @@ enum Number {
   NumberMotionType,
   NumberMovingSpeed,
   NumberHasMotion,
-  NumberRenderHints
+  NumberRenderHints,
+  NumberIsLossy
 };
 
 EMSCRIPTEN_KEEPALIVE double vgs_number(int which) {
@@ -318,6 +319,9 @@ EMSCRIPTEN_KEEPALIVE double vgs_number(int which) {
   case NumberMovingSpeed: return double(capture->movingSpeed());
   case NumberHasMotion: return capture->hasMotion() ? 1 : 0;
   case NumberRenderHints: return double(capture->renderHints());
+  // Lossy (encoding 3): packed chunks hold bones and tracks, which a shader for the
+  // lossless attributes cannot evaluate; such a viewer plays it as floats.
+  case NumberIsLossy: return capture->isLossy() ? 1 : 0;
   default: return 0;
   }
 }

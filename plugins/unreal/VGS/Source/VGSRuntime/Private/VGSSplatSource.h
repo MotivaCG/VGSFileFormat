@@ -127,6 +127,9 @@ private:
 		uint64 Serial = 0;
 		TRefCountPtr<FRDGPooledBuffer> SplatA, SplatB, SplatC, ShStatic, ShTemporal, PositionTerms,
 			RotationTerms, PositionSamples, RotationSamples, Books, Luts, Normals;
+		/** A lossy capture's chunk (encoding 3): tracks and their coefficients instead. */
+		TRefCountPtr<FRDGPooledBuffer> Tracks, TrackCoefs;
+		bool bLossy = false;
 		bool bHasNormals = false;
 	};
 	FChunkBuffers ChunkBuffers;

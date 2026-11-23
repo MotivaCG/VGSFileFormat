@@ -93,18 +93,9 @@ Instant instant(double normalized, uint64_t intervals) {
 
 // Every bone's pose at the instant: quaternion xyzw and origin.
 void bonePoses(const TrackChunk &c, const Instant &at, std::vector<float> *q, std::vector<float> *o) {
-  const uint64_t samples = c.intervals + 1;
   q->resize(size_t(c.bones * 4));
   o->resize(size_t(c.bones * 3));
-  for (uint64_t b = 0; b < c.bones; ++b) {
-    const uint64_t s = b * samples + at.interval;
-    slerp(&c.boneRotation[size_t(s * 4)], &c.boneRotation[size_t((s + 1) * 4)], at.alpha,
-            q->data() + b * 4);
-    for (int k = 0; k < 3; ++k) {
-      const float a = c.boneOrigin[size_t(s * 3 + k)], z = c.boneOrigin[size_t((s + 1) * 3 + k)];
-      (*o)[size_t(b * 3 + k)] = a + (z - a) * at.alpha;
-    }
-  }
+  bonePosesAt(c, at.interval, at.alpha, q->data(), o->data());
 }
 
 // Value of a track's spline at sample time u, `width` components.
@@ -130,6 +121,21 @@ inline void spline(const float *coefs, int width, int degree, int knot, uint8_t 
 }
 
 } // namespace
+
+void bonePosesAt(const TrackChunk &c, uint64_t interval, float alpha, float *rotations,
+                 float *origins) {
+  const uint64_t samples = c.intervals + 1;
+  interval = std::min<uint64_t>(interval, c.intervals - 1);
+  for (uint64_t b = 0; b < c.bones; ++b) {
+    const uint64_t s = b * samples + interval;
+    slerp(&c.boneRotation[size_t(s * 4)], &c.boneRotation[size_t((s + 1) * 4)], alpha,
+          rotations + b * 4);
+    for (int k = 0; k < 3; ++k) {
+      const float a = c.boneOrigin[size_t(s * 3 + k)], z = c.boneOrigin[size_t((s + 1) * 3 + k)];
+      origins[b * 3 + k] = a + (z - a) * alpha;
+    }
+  }
+}
 
 bool isTrackChunk(const std::map<std::string, Bytes> &shared) {
   return shared.count("track_parameters") != 0;
