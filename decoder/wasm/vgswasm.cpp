@@ -40,9 +40,12 @@
 // frame arrays as they are, and a caller packs them however its renderer wants.
 
 #include "vgsdecoder/vgsdecoder.h"
+#include "vgscodec.h"
+#include "vgstracks.h"
 
 #include <emscripten/emscripten.h>
 
+#include <map>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -631,6 +634,100 @@ EMSCRIPTEN_KEEPALIVE const double *vgs_chunk_layout(int chunkIndex) {
     fail(e);
     return nullptr;
   }
+}
+
+// ---- a lossy chunk's bones and tracks ---------------------------------------------
+//
+// The pages of an encoding-3 chunk are quantised steps, codebook indices and spline
+// counts: turning them into something a shader can evaluate is the format's arithmetic,
+// which lives in the core (vgstracks.h) and is not repeated in JavaScript. So for a lossy
+// capture in packed mode this hands over the chunk's track model instead, dequantised and
+// validated, and a caller lays it out for its own shader.
+//
+//   [0] tracks  [1] bones  [2] intervals  [3..8] rotation, opacity, colour: degree, knot
+//   [9] SH coefficients per palette entry (0 without the SH layer)  [10] array count
+//   then that many arrays of two: address, bytes, in this order:
+//     bone rotations (f32 xyzw per bone and sample), bone origins (f32 xyz),
+//     bone (u32), first (u8), end (u8), modes (u8), local (f32 xyz), base (f32 xyzw),
+//     scale (f32 xyz), rotation, opacity and colour coefficient starts (u32),
+//     rotation coefficients (f32 xyz), opacity coefficients (f32), colour coefficients
+//     (f32 rgb), SH label (u32), SH palette (f32 rgb per entry and coefficient)
+//
+// Valid until this is called again or the capture is closed; copy before yielding.
+
+namespace {
+constexpr int TracksHeader = 11;
+std::shared_ptr<const vgs::detail::TrackChunk> tracks;
+std::vector<double> tracksLayout;
+} // namespace
+
+EMSCRIPTEN_KEEPALIVE const double *vgs_chunk_tracks(int chunkIndex) {
+  try {
+    if (!capture || chunkIndex < 0)
+      throw vgsdec::Error("no capture open");
+    if (!capture->isLossy())
+      throw vgsdec::Error("not a lossy capture");
+    const vgsdec::ChunkData &data = capture->chunkData(size_t(chunkIndex));
+    // Pages into one array per attribute and group, in row order.
+    std::vector<std::map<std::string, vgs::Bytes>> named(data.groupCount);
+    for (size_t b = 0; b < data.bufferCount; ++b) {
+      const vgsdec::Buffer &page = data.buffers[b];
+      if (page.group >= data.groupCount || !page.rows || !page.data)
+        continue;
+      if (page.firstRow + page.rows > page.totalRows || page.size % page.rows)
+        throw vgsdec::Error("invalid page");
+      const uint64_t stride = page.size / page.rows;
+      vgs::Bytes &dest = named[page.group][vgs::attributeName(page.attribute)];
+      if (dest.empty())
+        dest.assign(size_t(page.totalRows * stride), 0);
+      if (dest.size() != page.totalRows * stride)
+        throw vgsdec::Error("invalid page");
+      std::memcpy(dest.data() + page.firstRow * stride, page.data, size_t(page.size));
+    }
+    std::vector<vgs::detail::TrackSource> sources(data.groupCount);
+    for (size_t g = 0; g < data.groupCount; ++g) {
+      sources[g].splats = data.groups[g].splats;
+      sources[g].intervals = data.groups[g].intervals;
+      sources[g].arrays = &named[g];
+      for (size_t k = 0; k < 6; ++k)
+        sources[g].counts[k] = data.groups[g].counts[k];
+    }
+    tracks = vgs::detail::buildTrackChunk(sources, false);
+    const vgs::detail::TrackChunk &t = *tracks;
+
+    tracksLayout.assign(TracksHeader, 0.0);
+    tracksLayout[0] = double(t.tracks);
+    tracksLayout[1] = double(t.bones);
+    tracksLayout[2] = double(t.intervals);
+    for (int s = 0; s < 3; ++s) {
+      tracksLayout[size_t(3 + 2 * s)] = t.degree[s];
+      tracksLayout[size_t(4 + 2 * s)] = t.knot[s];
+    }
+    tracksLayout[9] = t.shCoefficients;
+    const auto add = [](const auto &v) {
+      tracksLayout.push_back(double(reinterpret_cast<uintptr_t>(v.data())));
+      tracksLayout.push_back(double(v.size() * sizeof(v[0])));
+    };
+    add(t.boneRotation); add(t.boneOrigin);
+    add(t.bone); add(t.first); add(t.end); add(t.modes);
+    add(t.local); add(t.base); add(t.scale);
+    add(t.rotationAt); add(t.opacityAt); add(t.colorAt);
+    add(t.rotationCoefs); add(t.opacityCoefs); add(t.colorCoefs);
+    add(t.shLabel); add(t.palette);
+    tracksLayout[10] = double((tracksLayout.size() - TracksHeader) / 2);
+    error.clear();
+    return tracksLayout.data();
+  } catch (const std::exception &e) {
+    fail(e);
+    return nullptr;
+  }
+}
+
+/** Lets go of what vgs_chunk_tracks handed over. */
+EMSCRIPTEN_KEEPALIVE void vgs_release_tracks() {
+  tracks.reset();
+  tracksLayout.clear();
+  tracksLayout.shrink_to_fit();
 }
 
 /** Where a time falls: four doubles, chunkIndex, sampleA, sampleB, alpha. */

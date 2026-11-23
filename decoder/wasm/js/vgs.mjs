@@ -552,6 +552,55 @@ export class VgsCapture {
   }
 
   /**
+   * A lossy capture's chunk (encoding 3) as its bones and tracks: the format's track model,
+   * dequantised and validated, for a shader that evaluates tracks. Only in packed mode,
+   * once `prepare` has finished with that chunk; `chunkLayout` still gives its raw pages
+   * (motion samples among them). The arrays are copies, safe to keep and to transfer.
+   *
+   * Bone poses are per bone and sample (`intervals + 1` of them): rotations xyzw, origins
+   * xyz. A track rides its `bone` from interval `first` to `end`; its position is
+   * origin + rotate(bone rotation, local); its rotation is bone rotation x base, times the
+   * residual of its rotation spline unless modes bit 0 says the residual is constant (and
+   * already in base); opacity and colour are splines too, constant where bits 1 and 2 say.
+   * Spline coefficients start at the track's `*At` (in vectors for rotation and colour).
+   * FORMAT.md, "Encoding 3", is the arithmetic.
+   *
+   * @param {number} index from `chunkAt`
+   */
+  chunkTracks(index) {
+    this.#check();
+    const m = this.#module;
+    const pointer = m._vgs_chunk_tracks(index);
+    if (!pointer) this.#fail();
+    try {
+      const base = pointer >>> 3;
+      const h = m.HEAPF64.subarray(base, base + 11);
+      const arrays = [];
+      for (let i = 0; i < h[10]; ++i) {
+        const address = m.HEAPF64[base + 11 + i * 2], bytes = m.HEAPF64[base + 12 + i * 2];
+        arrays.push(m.HEAPU8.slice(address, address + bytes).buffer);
+      }
+      const [boneRotation, boneOrigin, bone, first, end, modes, local, trackBase, scale,
+             rotationAt, opacityAt, colorAt, rotationCoefs, opacityCoefs, colorCoefs,
+             shLabel, palette] = arrays;
+      return {
+        tracks: h[0], bones: h[1], intervals: h[2],
+        degree: [h[3], h[5], h[7]], knot: [h[4], h[6], h[8]], shCoefficients: h[9],
+        boneRotation: new Float32Array(boneRotation), boneOrigin: new Float32Array(boneOrigin),
+        bone: new Uint32Array(bone), first: new Uint8Array(first), end: new Uint8Array(end),
+        modes: new Uint8Array(modes), local: new Float32Array(local), base: new Float32Array(trackBase),
+        scale: new Float32Array(scale), rotationAt: new Uint32Array(rotationAt),
+        opacityAt: new Uint32Array(opacityAt), colorAt: new Uint32Array(colorAt),
+        rotationCoefs: new Float32Array(rotationCoefs), opacityCoefs: new Float32Array(opacityCoefs),
+        colorCoefs: new Float32Array(colorCoefs), shLabel: new Uint32Array(shLabel),
+        palette: new Float32Array(palette),
+      };
+    } finally {
+      m._vgs_release_tracks();
+    }
+  }
+
+  /**
    * Where a time falls between the samples of its chunk. Costs nothing: no decoding, no
    * allocation, no fetch. In packed mode this is the whole of a frame's work on this
    * side, and what you hand the shader as uniforms.

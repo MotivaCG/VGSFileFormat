@@ -129,6 +129,15 @@ const positions = await sorterCapture.positionsAt(now);
 `Detail` is `positions`, `base` or `full`, each holding everything the one before does.
 `prepare`'s older `{ sphericalHarmonics: false }` still means `base`.
 
+## Lossy captures in packed mode
+
+`isLossy` says a capture is encoding 3 (bones and tracks). Its pages are quantised steps
+and codebook indices, so in packed mode `chunkTracks(index)` hands over the chunk's track
+model instead, dequantised and validated by the same code every other reader uses: bone
+poses per sample, and per track its bone, life, base rotation, scale and spline
+coefficients, as copies. A shader evaluates them as FORMAT.md, "Encoding 3", says;
+`chunkLayout` still gives the raw pages, motion samples among them.
+
 ## Payloads
 
 `audio()`, `thumbnail()`, `metadataJson()` and `metadataJson2()`, each with a matching
