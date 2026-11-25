@@ -98,7 +98,7 @@ QJsonObject Project::json(const QString &path) const {
         {"spaces",QJsonArray{int(spaces[0]),int(spaces[1]),int(spaces[2])}},
         {"captureSettings",captureSettings.json()},
         {"plySequence",plySequence.empty() ? QJsonValue() : QJsonValue(plySequence.json(QFileInfo(path).absolutePath()))},
-        {"timeline", QJsonObject{{"time", time}, {"in", in}, {"out", out}, {"speed", speed}, {"loop", loop}}},
+        {"timeline", QJsonObject{{"time", time}, {"in", in}, {"out", out}, {"speed", speed}, {"loop", loop}, {"rangeLocked", rangeLocked}}},
         {"view", QJsonObject{{"grid", grid}, {"axes", axes}, {"frontMarker", frontMarker}, {"sh", true}, {"pointSize", pointSize}}}};
 }
 bool Project::write(const QString &path, QString *error) const {
@@ -313,6 +313,7 @@ bool Project::fromJson(const QJsonObject &root,const QString &baseDirectory,Proj
     valid &= tl["loop"].isBool() && view["grid"].isBool() && view["sh"].isBool();
     // Keep reading version-1 projects, but their old SH toggle no longer affects rendering.
     p.loop = tl["loop"].toBool(); p.grid = view["grid"].toBool();
+    valid &= !tl.contains("rangeLocked") || tl["rangeLocked"].isBool();p.rangeLocked = tl["rangeLocked"].toBool(false);
     // Projects from before these were separate get the defaults: axes off, marker on.
     p.axes = view.contains("axes") && view["axes"].toBool(); p.frontMarker = !view.contains("frontMarker") || view["frontMarker"].toBool();
     valid &= !view.contains("axes") || view["axes"].isBool();valid &= !view.contains("frontMarker") || view["frontMarker"].isBool();
@@ -325,6 +326,7 @@ bool Project::fromJson(const QJsonObject &root,const QString &baseDirectory,Proj
     }
     // The playhead can be on a Loop morph's frames, after End.
     const double tail=p.loopMorph() ? std::max(0.,p.loopMorph()->morphSeconds)+1 : 0;
-    if (!valid || p.out < p.in || p.time < p.in || p.time > p.out+tail) return fail();
+    // Unlocked, the time may stand anywhere in the capture (its length is not known here).
+    if (!valid || p.out < p.in || p.time < (p.rangeLocked ? p.in : 0.0) || (p.rangeLocked && p.time > p.out+tail)) return fail();
     *result = p; return true;
 }

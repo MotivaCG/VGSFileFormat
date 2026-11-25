@@ -280,6 +280,8 @@ struct Project {
     double time = 0, in = 0, out = 0, speed = 1;
     double pointSize = 5;
     bool loop = true, grid = true, axes = false, frontMarker = true;
+    // Start and End locked on the timeline: they stay put, and the time is dragged within them.
+    bool rangeLocked = false;
     // Not saved: the editor is playing as this snapshot is decoded, so what the removing
     // modifiers leave on the frame is kept for the next time round.
     bool previewPlaying = false;

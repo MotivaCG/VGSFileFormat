@@ -139,9 +139,13 @@ QJsonObject MainWindow::automationCommand(const QString &method,const QJsonObjec
     }
     if (method=="project") {auto copy=w.project_;copy.camera=w.viewport_->camera();return copy.json(w.projectPath_);}
     if (method=="seek") {
-        // Up to End, or through a Loop morph's frames after it.
+        // Where the timeline goes: anywhere in the capture (past End only through a Loop
+        // morph's frames), or within Start/End and those frames with the range locked.
         const int frame=integer(a,"frame",0,std::max(0,w.info_.frames-1)+w.project_.morphTail(w.info_.fps));
-        if (frame<w.project_.in*w.info_.fps-1e-6 || frame>w.project_.timelineEnd(w.info_.fps)*w.info_.fps+1e-6) fail("Frame is outside Start/End and the Loop morph's frames. Change the range first.");
+        const auto [first,last]=w.timeBounds();
+        if (frame<first*w.info_.fps-1e-6 || frame>last*w.info_.fps+1e-6)
+            fail(w.project_.rangeLocked ? "Frame is outside Start/End and the Loop morph's frames, and the range is locked. Unlock it or change the range first."
+                                        : "Frame is past End, beyond the Loop morph's frames that stand there.");
         w.automationError_.clear();w.setTime(frame/w.info_.fps,false);return state();
     }
     if (method=="range") {

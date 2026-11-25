@@ -113,6 +113,9 @@ signals:
     void decodeRequested(double time, quint64 generation, bool sh,Project project, quint64 request);
 protected:
     void closeEvent(QCloseEvent *event) override;
+    // Up and Down that reach the window (the focused widget had no use for them): the range's
+    // first and last frame.
+    void keyPressEvent(QKeyEvent *event) override;
     void dragEnterEvent(QDragEnterEvent *event) override;
     void dropEvent(QDropEvent *event) override;
     void changeEvent(QEvent *event) override;
@@ -148,6 +151,13 @@ private:
     bool save(bool saveAs = false);
     void newProject();
     void setTime(double seconds, bool edited);
+    // Where the time can go: with the range locked, Start to End and the Loop morph's frames;
+    // otherwise the whole capture, though past End only into a morph's added frames, which
+    // stand there. `last`: the capture's last frame, in seconds.
+    static std::pair<double,double> timeBounds(const Project &project,double fps,double last);
+    std::pair<double,double> timeBounds() const;
+    // `frames` on (stopping at the range's ends) and to its first or last frame: the arrow keys.
+    void stepFrames(int frames);
     // A frame from a timeline field; `tail` lets it reach the Loop morph's frames after End.
     int timelineFrame(double displayedValue, bool tail = false) const;
     // Shows the frame at project_.time with the project as it is now. From the playback clock
@@ -417,7 +427,7 @@ private:
     QGroupBox *presetBox_;
     QToolButton *presetFolderButton_;
     QCheckBox *loop_;
-    QToolButton *ghostButton_, *timelineSecondsButton_;
+    QToolButton *ghostButton_, *timelineSecondsButton_, *rangeLock_ = nullptr;
     QSlider *ghostOpacitySlider_;
     QButtonGroup *transformModes_;
     QToolButton *modeButtons_[3];

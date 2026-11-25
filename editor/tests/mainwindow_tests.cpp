@@ -810,7 +810,10 @@ private slots:
         enter(inField,.025);enter(outField,.112);QCOMPARE(sliderControl->startValue(),1);QCOMPARE(sliderControl->endValue(),3);QCOMPARE(inField->value(),.033);QCOMPARE(outField->value(),.1);
         enter(inField,.125);QCOMPARE(sliderControl->startValue(),4);QCOMPARE(sliderControl->endValue(),4);QCOMPARE(sliderControl->playheadValue(),4);
         enter(outField,.021);QCOMPARE(sliderControl->startValue(),1);QCOMPARE(sliderControl->endValue(),1);QCOMPARE(sliderControl->playheadValue(),1);
-        enter(frameField,.09);QCOMPARE(frameField->value(),.033);QCOMPARE(sliderControl->playheadValue(),1);
+        // Unlocked, the time leaves the range; locked, it stays within it and Start/End cannot be edited.
+        enter(frameField,.09);QCOMPARE(frameField->value(),.1);QCOMPARE(sliderControl->playheadValue(),3);
+        auto *lock=window.findChild<QToolButton *>("timelineRangeLock");QVERIFY(lock);lock->click();QVERIFY(sliderControl->rangeLocked());QVERIFY(!inField->isEnabled());QVERIFY(!outField->isEnabled());QCOMPARE(sliderControl->playheadValue(),1);
+        enter(frameField,.09);QCOMPARE(frameField->value(),.033);QCOMPARE(sliderControl->playheadValue(),1);lock->click();QVERIFY(inField->isEnabled());
         secondsButton->click();QVERIFY(!secondsButton->isChecked());QCOMPARE(frameField->value(),1.);QCOMPARE(inField->value(),1.);QCOMPARE(outField->value(),1.);
         inField->setValue(0);outField->setValue(4);frameField->setValue(0);QCOMPARE(sliderControl->startValue(),0);QCOMPARE(sliderControl->endValue(),4);
         viewport->grabFramebuffer();auto *stats=viewport->findChild<QLabel *>("viewportStatistics");QVERIFY(stats);// Its own line, not the last one: the overlay grew a playback and a viewport line

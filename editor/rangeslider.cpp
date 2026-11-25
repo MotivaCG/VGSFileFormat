@@ -9,6 +9,7 @@
 // Other uses require prior written authorisation, subject to mandatory law.
 
 #include "rangeslider.h"
+#include "editortheme.h"
 #include <QPainter>
 #include <QPainterPath>
 #include <QHelpEvent>
@@ -299,10 +300,10 @@ QRect RangeSlider::triangleHandleRect(int value, bool top) const
 }
 
 // Where a press takes a triangle: its whole band above (Start) or below (End) the track,
-// a little wider than the triangle, so it is caught without aiming at its few pixels.
+// as wide as the triangle and a pixel more, so it is caught without aiming at its few pixels.
 QRect RangeSlider::triangleHitRect(int value, bool top) const
 {
-    constexpr int halfWidth = 12;
+    constexpr int halfWidth = 9;
     const int x = valueToX(value);
     const QRect track = trackRect();
     return top ? QRect(x - halfWidth, 0, halfWidth * 2, track.top())
@@ -427,7 +428,8 @@ void RangeSlider::paintEvent(QPaintEvent*)
     // Only what lies in the view is drawn; the markers still reach just past the track ends.
     auto visible = [&](int value) { return value >= m_viewFirst - 1e-6 && value <= m_viewLast + 1e-6; };
     const int playheadX = valueToX(m_playhead);
-    painter.setPen(QPen(Qt::white, 2));
+    // What a press takes lights up: the time in amber, Start or End in the editor's red.
+    painter.setPen(QPen(m_hover == DragHandle::Playhead ? QColor(250, 170, 60) : QColor(Qt::white), 2));
     if (visible(m_playhead))
         painter.drawLine(playheadX, track.top() - 7, playheadX, track.bottom() + 11);
 
@@ -450,10 +452,94 @@ void RangeSlider::paintEvent(QPaintEvent*)
         painter.drawPolygon(polygon);
     };
 
+    auto fill = [&](DragHandle handle) {
+        if (m_locked) return QColor(115, 115, 115);
+        return m_hover == handle || (m_dragging && m_dragHandle == handle) ? EditorTheme::accent() : QColor(245, 245, 245);
+    };
     if (visible(m_start))
-        drawTriangle(m_start, true, QColor(245, 245, 245));
+        drawTriangle(m_start, true, fill(DragHandle::Start));
     if (visible(m_end))
-        drawTriangle(m_end, false, QColor(245, 245, 245));
+        drawTriangle(m_end, false, fill(DragHandle::End));
+}
+
+QIcon RangeSlider::lockIcon()
+{
+    QIcon icon;
+    for (auto mode : {QIcon::Normal, QIcon::Active, QIcon::Selected, QIcon::Disabled})
+        for (auto state : {QIcon::Off, QIcon::On}) {
+            QPixmap pixmap(96, 96);
+            pixmap.setDevicePixelRatio(4);
+            pixmap.fill(Qt::transparent);
+            QPainter p(&pixmap);
+            p.setRenderHint(QPainter::Antialiasing);
+            const bool on = state == QIcon::On;
+            const QColor colour = mode == QIcon::Disabled ? QColor("#606060") : on ? QColor("#eeeeee") : QColor("#888888");
+            // The shackle: shut into the body, or lifted and swung open.
+            p.setPen(QPen(colour, 2, Qt::SolidLine, Qt::RoundCap));
+            p.setBrush(Qt::NoBrush);
+            QPainterPath shackle;
+            if (on) {
+                shackle.moveTo(8, 11); shackle.lineTo(8, 8);
+                shackle.arcTo(QRectF(8, 4, 8, 8), 180, -180);
+                shackle.lineTo(16, 11);
+            } else {
+                shackle.moveTo(16, 11); shackle.lineTo(16, 6);
+                shackle.arcTo(QRectF(16, 2, 8, 8), 180, -180);
+                shackle.lineTo(24, 7);
+            }
+            p.drawPath(shackle);
+            p.setPen(Qt::NoPen);
+            p.setBrush(colour);
+            p.drawRoundedRect(QRectF(5.5, 11, 13, 10), 2, 2);
+            p.end();
+            icon.addPixmap(pixmap, mode, state);
+        }
+    return icon;
+}
+
+void RangeSlider::setRangeLocked(bool locked)
+{
+    if (m_locked == locked)
+        return;
+    m_locked = locked;
+    update();
+}
+
+// On a triangle itself, that one; otherwise near the time line a press takes it, even over
+// Start's or End's band: only away from it does the band take its triangle.
+RangeSlider::DragHandle RangeSlider::handleAt(const QPoint &pos) const
+{
+    const QRect track = trackRect();
+    if (!m_locked && triangleHandleRect(m_start, true).adjusted(-2, -2, 2, 2).contains(pos))
+        return DragHandle::Start;
+    if (!m_locked && triangleHandleRect(m_end, false).adjusted(-2, -2, 2, 2).contains(pos))
+        return DragHandle::End;
+    if (std::abs(pos.x() - valueToX(m_playhead)) <= 4 && pos.y() >= track.top() - 9 && pos.y() <= track.bottom() + 13)
+        return DragHandle::Playhead;
+    if (!m_locked && triangleHitRect(m_start, true).contains(pos))
+        return DragHandle::Start;
+    if (!m_locked && triangleHitRect(m_end, false).contains(pos))
+        return DragHandle::End;
+    return DragHandle::Playhead;
+}
+
+void RangeSlider::setHover(DragHandle hover)
+{
+    if (m_hover == hover)
+        return;
+    m_hover = hover;
+    if (hover == DragHandle::Start || hover == DragHandle::End)
+        setCursor(Qt::SizeHorCursor);
+    else
+        unsetCursor();
+    update();
+}
+
+void RangeSlider::leaveEvent(QEvent* event)
+{
+    if (m_dragHandle == DragHandle::None)
+        setHover(DragHandle::None);
+    QWidget::leaveEvent(event);
 }
 
 void RangeSlider::mousePressEvent(QMouseEvent* event)
@@ -462,35 +548,50 @@ void RangeSlider::mousePressEvent(QMouseEvent* event)
     if (event->button()!=Qt::LeftButton) {event->ignore();return;}
     // The name to the left is not part of the track.
     if (event->position().x() < trackRect().left() - 10) {event->ignore();return;}
-    const int clickValue = xToValue(event->position().x());
     const QPoint pos = event->position().toPoint();
-
-    if (triangleHitRect(m_start, true).contains(pos)) {
-        m_dragHandle = DragHandle::Start;
-    } else if (triangleHitRect(m_end, false).contains(pos)) {
-        m_dragHandle = DragHandle::End;
-    } else {
-        // Anywhere else on the track sets the time: Start and End move only by their triangles,
-        // never because a click happened to land nearer one of them than the playhead.
-        m_dragHandle = DragHandle::Playhead;
+    // Anywhere but on Start's or End's triangle sets the time: they move only by their
+    // triangles, and only when dragged.
+    m_dragHandle = handleAt(pos);
+    m_dragging = false;
+    m_pressX = pos.x();
+    if (m_dragHandle == DragHandle::Playhead) {
+        setDraggedValue(xToValue(pos.x()));
+        return;
     }
-
-    setDraggedValue(clickValue);
+    m_grabDx = valueToX(m_dragHandle == DragHandle::Start ? m_start : m_end) - pos.x();
 }
 
 void RangeSlider::mouseMoveEvent(QMouseEvent* event)
 {
     if (m_panning) {panByPixels(event->position().x()-m_panX);m_panX=event->position().x();return;}
-    if (m_dragHandle == DragHandle::None)
+    const int x = qRound(event->position().x());
+    if (m_dragHandle == DragHandle::None) {
+        // The time line lights up only near it: elsewhere a click still sets the time.
+        const QPoint pos = event->position().toPoint();
+        const DragHandle hover = handleAt(pos);
+        setHover(hover != DragHandle::Playhead || std::abs(pos.x() - valueToX(m_playhead)) <= 4 ? hover : DragHandle::None);
         return;
-
-    setDraggedValue(xToValue(event->position().x()));
+    }
+    if (m_dragHandle == DragHandle::Playhead) {
+        setDraggedValue(xToValue(x));
+        return;
+    }
+    if (!m_dragging && std::abs(x - m_pressX) < 4)
+        return;
+    m_dragging = true;
+    setDraggedValue(xToValue(x + m_grabDx));
 }
 
 void RangeSlider::mouseReleaseEvent(QMouseEvent* event)
 {
     if (event->button()==Qt::MiddleButton && m_panning) {m_panning=false;unsetCursor();return;}
+    const bool edited = draggingRange();
     m_dragHandle = DragHandle::None;
+    m_dragging = false;
+    setHover(DragHandle::None);
+    update();
+    if (edited)
+        emit rangeEditFinished(m_start, m_end);
 }
 
 // Double-click the name (or the middle button anywhere): back to the whole capture.
@@ -525,7 +626,9 @@ void RangeSlider::setDraggedValue(int value)
         m_playhead = m_end;
         previewFrame = m_end;
     } else if (m_dragHandle == DragHandle::Playhead) {
-        m_playhead = std::clamp(value, m_minimum, m_maximum);
+        // Locked, the time stays within the range (and the morph frames it plays).
+        m_playhead = m_locked ? std::clamp(value, m_start, std::min(m_maximum, m_end + m_tailFrames))
+                              : std::clamp(value, m_minimum, m_maximum);
         previewFrame = m_playhead;
         update();
         emit playheadChanged(m_playhead);

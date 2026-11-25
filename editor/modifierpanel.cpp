@@ -910,14 +910,15 @@ void ModifierPanel::placePlayhead() {
     if (!playheadLine_) return;
     auto *line=static_cast<PlayheadLine *>(playheadLine_);
     const auto [left,width]=barSpan();const auto [first,last]=view();
-    const bool shown=tree_->topLevelItemCount()>0 && frame_>=first-1e-6 && frame_<=last+1e-6 && last>first;
+    // Over the whole panel, the rows or none: it drags from anywhere along it.
+    const bool shown=frame_>=first-1e-6 && frame_<=last+1e-6 && last>first;
     line->x=shown ? left+width*(frame_-first)/(last-first) : -1;
     line->setGeometry(tree_->viewport()->rect());line->raise();line->update();
 }
-// Over the playhead line, in any modifier's row.
+// Over the playhead line, in any modifier's row or the empty space under them.
 bool ModifierPanel::onPlayhead(const QPointF &at) const {
     const auto [left,width]=barSpan();const auto [first,last]=view();
-    if (!tree_->itemAt(at.toPoint()) || frame_<first-1e-6 || frame_>last+1e-6) return false;
+    if (frame_<first-1e-6 || frame_>last+1e-6 || at.x()<left-6) return false;
     return std::abs(at.x()-(left+width*(frame_-first)/std::max(1e-9,last-first)))<=6;
 }
 // Over the bars, Ctrl+wheel zooms the timeline and Shift+wheel, a horizontal wheel or a

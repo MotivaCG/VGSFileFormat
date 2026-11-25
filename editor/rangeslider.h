@@ -33,6 +33,8 @@ public:
     bool chunksVisible() const { return m_chunksVisible; }
     // That toggle's icon: a line with three marks, yellow when on.
     static QIcon chunkMarksIcon();
+    // The range lock's icon: a padlock, open when off, shut when on.
+    static QIcon lockIcon();
     // What a chunk is called in the tooltip over its band ("Chunk", "Interval").
     void setChunkName(const QString &name) { m_chunkName = name; }
     // The seconds labelled under the track: a regular step (1, 2, 5, 10, 15, 30 s, minutes...)
@@ -70,9 +72,16 @@ public:
     void zoomAt(double factor, int x);
     void panByPixels(double pixels);
     QRect trackRect() const;
+    // Locked, Start and End are drawn grey and stay put, and the time is dragged only within
+    // the range (and the morph frames it plays): a press anywhere takes the time.
+    void setRangeLocked(bool locked);
+    bool rangeLocked() const { return m_locked; }
+    // Start or End is being dragged; rangeEditFinished follows on release.
+    bool draggingRange() const { return m_dragging && (m_dragHandle == DragHandle::Start || m_dragHandle == DragHandle::End); }
 
 signals:
     void rangeChanged(int start, int end, int previewFrame);
+    void rangeEditFinished(int start, int end);
     void playheadChanged(int frame);
     void viewChanged(double first, double last);
 
@@ -83,6 +92,7 @@ protected:
     void mouseReleaseEvent(QMouseEvent* event) override;
     void mouseDoubleClickEvent(QMouseEvent* event) override;
     void wheelEvent(QWheelEvent* event) override;
+    void leaveEvent(QEvent* event) override;
     bool event(QEvent* event) override; // the chunk under the mouse, as a tooltip
     QSize sizeHint() const override;
 
@@ -93,6 +103,8 @@ private:
     int xToValue(int x) const;
     QRect triangleHandleRect(int value, bool top) const;
     QRect triangleHitRect(int value, bool top) const;
+    DragHandle handleAt(const QPoint &pos) const;
+    void setHover(DragHandle hover);
     void setDraggedValue(int value);
     void setView(double first, double span);
     double frameX(double value) const;
@@ -116,5 +128,10 @@ private:
     double m_panX = 0;
     int m_labelX = 0;
     DragHandle m_dragHandle = DragHandle::None;
+    DragHandle m_hover = DragHandle::None;
+    bool m_locked = false;
+    // Start and End move only once dragged a few pixels, and by the drag: a click leaves them.
+    bool m_dragging = false;
+    int m_pressX = 0, m_grabDx = 0;
 };
 

@@ -479,7 +479,7 @@ MainWindow::MainWindow(QWidget *parent,const QString &presetDirectory,const QStr
         if (!pendingProject_) project_.out = last;
         project_.in = std::clamp(project_.in, 0.0, last);
         project_.out = std::clamp(project_.out, project_.in, last);
-        project_.time = std::clamp(project_.time, project_.in, project_.timelineEnd(info.fps));
+        {const auto [first,end]=timeBounds(project_,info.fps,last);project_.time = std::clamp(project_.time, first, end);}
         // Keep all transport controls on the capture's actual frame boundaries.
         project_.in = std::round(project_.in*info.fps)/info.fps;
         project_.out = std::round(project_.out*info.fps)/info.fps;
@@ -725,6 +725,11 @@ void MainWindow::buildUi() {
     auto *frames=new QHBoxLayout(frameControls);frames->setContentsMargins(0,0,0,0);frames->setSpacing(5);
     auto field=[&](const QString &name) {auto *spin=new QDoubleSpinBox;spin->setObjectName(name);spin->setKeyboardTracking(false);spin->setCorrectionMode(QAbstractSpinBox::CorrectToNearestValue);spin->setDecimals(0);spin->setRange(0,0);frames->addWidget(spin);return spin;};
     inFrame_=field("timelineIn");frameSpin_=field("timelineFrame");outFrame_=field("timelineOut");
+    // After End: the range locked, Start and End grey and put, the time dragged within them.
+    rangeLock_=new QToolButton;rangeLock_->setObjectName("timelineRangeLock");rangeLock_->setCheckable(true);
+    rangeLock_->setIcon(RangeSlider::lockIcon());rangeLock_->setIconSize({22,22});rangeLock_->setFixedSize(30,30);rangeLock_->setAccessibleName(tr("Lock playback range"));
+    rangeLock_->setToolTip(tr("Lock Start and End: their markers turn grey and stay put, and dragging the time stays within them."));
+    rangeLock_->setProperty("neutralToggle",true);frames->addWidget(rangeLock_);
     timelineSecondsButton_=new QToolButton;timelineSecondsButton_->setObjectName("timelineSeconds");timelineSecondsButton_->setCheckable(true);timelineSecondsButton_->setChecked(settings_.value("Playback/SecondsDisplay",false).toBool());
     timelineSecondsButton_->setIcon(timelineClockIcon());timelineSecondsButton_->setIconSize({22,22});timelineSecondsButton_->setFixedSize(30,30);timelineSecondsButton_->setAccessibleName(tr("Timeline units"));
     timelineSecondsButton_->setProperty("neutralToggle",true);frames->insertWidget(0,timelineSecondsButton_);
@@ -744,11 +749,11 @@ void MainWindow::buildUi() {
         auto *b = new QPushButton; b->setIcon(transportIcon(style(),icon)); b->setToolTip(tip); b->setFixedSize(34,30);
         transport->addWidget(b); connect(b, &QPushButton::clicked, this, fn); return b;
     };
-    button(QStyle::SP_MediaSkipBackward, tr("Go to the playback range start (Home)."), [this] { play(false); setTime(project_.in, true); });
-    button(QStyle::SP_MediaSeekBackward, tr("Pause and step back one frame (Left Arrow)."), [this] { play(false); setTime(project_.time-1.0/info_.fps, true); })->setIcon(frameStepIcon(false));
+    button(QStyle::SP_MediaSkipBackward, tr("Go to the playback range start (Home, Up Arrow)."), [this] { play(false); setTime(project_.in, true); });
+    button(QStyle::SP_MediaSeekBackward, tr("Pause and step back one frame within the range (Left Arrow; Shift: ten)."), [this] { stepFrames(-1); })->setIcon(frameStepIcon(false));
     playButton_ = button(QStyle::SP_MediaPlay, tr("Play / pause (Space)"), [this] { play(!playback_.isActive()); });playButton_->setObjectName("playPause");
-    button(QStyle::SP_MediaSeekForward, tr("Pause and step forward one frame (Right Arrow)."), [this] { play(false); setTime(project_.time+1.0/info_.fps, true); })->setIcon(frameStepIcon(true));
-    button(QStyle::SP_MediaSkipForward, tr("Go to the playback range end (End)."), [this] { play(false); setTime(project_.out, true); });
+    button(QStyle::SP_MediaSeekForward, tr("Pause and step forward one frame within the range (Right Arrow; Shift: ten)."), [this] { stepFrames(1); })->setIcon(frameStepIcon(true));
+    button(QStyle::SP_MediaSkipForward, tr("Go to the playback range end (End, Down Arrow)."), [this] { play(false); setTime(project_.out, true); });
     transport->addSpacing(15); // 20 px including the group's normal 5 px gap.
     auto *bake=new QToolButton;bake->setObjectName("bakeCacheButton");bake->setDefaultAction(cacheAction_);bake->setFixedSize(34,30);bake->setIconSize({20,20});
     bake->setAccessibleName(tr("Bake cache"));transport->addWidget(bake);
@@ -1188,7 +1193,7 @@ void MainWindow::buildUi() {
     morphButton(QStyle::SP_MediaSkipBackward,"morphFirst",tr("Go to the morph's first frame (Ctrl+Home)."),[this] {play(false);setTime(project_.morphStart(info_.fps),true);});
     morphButton(QStyle::SP_MediaSeekBackward,"morphBack",tr("Pause and step back one frame."),[this] {play(false);setTime(project_.time-1.0/info_.fps,true);})->setIcon(frameStepIcon(false));
     morphPlay_=morphButton(QStyle::SP_MediaPlay,"morphPlay",tr("Play the morph's frames alone, over and over (Ctrl+Space).\nAgain, or any other playback or seek, stops it."),[this] {toggleMorphPlay(MorphPlay::Morph);});
-    morphSeamPlay_=morphButton(QStyle::SP_MediaSeekForward,"morphSeamPlay",tr("Play the seam over and over (Alt+Space): a second before End, the morph,\nand a second after Start. Again, or any other playback or seek, stops it."),[this] {toggleMorphPlay(MorphPlay::Seam);});
+    morphSeamPlay_=morphButton(QStyle::SP_MediaSeekForward,"morphSeamPlay",tr("Play the seam over and over (Shift+Space): a second before End, the morph,\nand a second after Start. Again, or any other playback or seek, stops it."),[this] {toggleMorphPlay(MorphPlay::Seam);});
     morphButton(QStyle::SP_MediaSeekForward,"morphForward",tr("Pause and step forward one frame."),[this] {play(false);setTime(project_.time+1.0/info_.fps,true);})->setIcon(frameStepIcon(true));
     morphButton(QStyle::SP_MediaSkipForward,"morphLast",tr("Go to the morph's last frame (Ctrl+End)."),[this] {play(false);setTime(project_.playbackEnd(info_.fps),true);});
     // Then its length, in seconds and in frames: one row, no labels.
@@ -1408,6 +1413,11 @@ void MainWindow::buildUi() {
         setTime(std::min(project_.time, project_.out), true); syncUi(); dirty();
     });
     connect(loop_, &QCheckBox::toggled, this, [this](bool value) { if (!syncing_) { project_.loop = value; settings_.setValue("Playback/Loop",value); dirty(); } });
+    connect(rangeLock_, &QToolButton::toggled, this, [this](bool locked) {
+        if (syncing_) return; project_.rangeLocked = locked;
+        if (locked && loaded_) setTime(project_.time, false); // into the range
+        syncUi(); dirty();
+    });
     connect(pointSize_, &QDoubleSpinBox::valueChanged, this, [this](double value) {
         if (!syncing_) { project_.pointSize = value; settings_.setValue("Display/PointSize",value); viewport_->setPointSize(float(value)); dirty(); }
     });
@@ -1416,8 +1426,11 @@ void MainWindow::buildUi() {
         settings_.setValue("Playback/Speed",value); dirty(); if (playing) play(true);
     });
     auto *space = new QShortcut(QKeySequence(Qt::Key_Space), this); connect(space, &QShortcut::activated, this, [this] { play(!playback_.isActive()); });
-    auto *prev = new QShortcut(QKeySequence(Qt::Key_Left), this); connect(prev, &QShortcut::activated, this, [this] { if (loaded_) { play(false); setTime(project_.time-1.0/info_.fps,true); } });
-    auto *next = new QShortcut(QKeySequence(Qt::Key_Right), this); connect(next, &QShortcut::activated, this, [this] { if (loaded_) { play(false); setTime(project_.time+1.0/info_.fps,true); } });
+    // The arrows step through the range, stopping at its ends; with Shift, ten frames.
+    for (const auto &[key,frames]:{std::pair{QKeySequence(Qt::Key_Left),-1},std::pair{QKeySequence(Qt::Key_Right),1},
+                                    std::pair{QKeySequence(Qt::SHIFT|Qt::Key_Left),-10},std::pair{QKeySequence(Qt::SHIFT|Qt::Key_Right),10}}) {
+        auto *step = new QShortcut(key, this); connect(step, &QShortcut::activated, this, [this,frames] { stepFrames(frames); });
+    }
     for (int g=0; g<3; ++g) {
         auto *shortcut = new QShortcut(QKeySequence(shortcuts[g]),this);
         shortcut->setAutoRepeat(false);
@@ -1440,7 +1453,8 @@ void MainWindow::buildUi() {
     shortcut("Ctrl+Home",[this] { play(false); setTime(morphSelected() ? project_.morphStart(info_.fps) : project_.in,true); });
     shortcut("Ctrl+End",[this] { play(false); setTime(morphSelected() ? project_.playbackEnd(info_.fps) : project_.out,true); });
     shortcut("Ctrl+Space",[this] { if (morphSelected()) toggleMorphPlay(MorphPlay::Morph); else play(!playback_.isActive()); });
-    shortcut("Alt+Space",[this] { if (morphSelected()) toggleMorphPlay(MorphPlay::Seam); });
+    // Not Alt+Space: Windows opens the window's menu with it.
+    shortcut("Shift+Space",[this] { if (morphSelected()) toggleMorphPlay(MorphPlay::Seam); });
     shortcut("Alt+Home",[this] { resetTransform(); });
     // Tab toggles editing what is selected: an Eraser's picks, or a crop's volume.
     shortcut("Tab",[this] {
@@ -1644,6 +1658,8 @@ void MainWindow::syncUi() {
     frameSpin_->setPrefix(seconds ? tr("Time ") : tr("Frame "));
     frameSpin_->setSuffix(seconds ? tr(" of %1 s").arg(info_.duration,0,'f',decimals) : tr(" of %1").arg(info_.frames));
     inFrame_->setPrefix(tr("Start "));outFrame_->setPrefix(tr("End "));
+    rangeLock_->setChecked(project_.rangeLocked);slider_->setRangeLocked(project_.rangeLocked);
+    inFrame_->setEnabled(!project_.rangeLocked);outFrame_->setEnabled(!project_.rangeLocked);
     inFrame_->setValue(std::round(project_.in*info_.fps)/divisor);outFrame_->setValue(std::round(project_.out*info_.fps)/divisor);
     const int frame = int(std::round(project_.time*info_.fps)); slider_->setPlayheadValue(frame); frameSpin_->setValue(frame/divisor);
     bool timelineWidthChanged=false;
@@ -1652,7 +1668,7 @@ void MainWindow::syncUi() {
         if (field->minimumWidth()!=width) {field->setMinimumWidth(width);timelineWidthChanged=true;}
     }
     if (timelineWidthChanged) {frameSpin_->parentWidget()->layout()->activate();timeline_->layout()->invalidate();timeline_->layout()->activate();}
-    frameSpin_->setToolTip(seconds ? tr("Current time of the full capture duration. Entered seconds snap to the nearest valid frame within Start/End.") : tr("Current zero-based frame index of %1 total frames. Seeking stays within Start/End.").arg(info_.frames));
+    frameSpin_->setToolTip(seconds ? tr("Current time of the full capture duration. Entered seconds snap to the nearest valid frame; within Start/End when the range is locked.") : tr("Current zero-based frame index of %1 total frames. Seeking stays within Start/End when the range is locked.").arg(info_.frames));
     inFrame_->setToolTip(tr("First included frame of the playback/export range. Seconds snap to the nearest valid frame."));outFrame_->setToolTip(tr("Last included frame of the playback/export range. Seconds snap to the nearest valid frame."));
     timelineSecondsButton_->setToolTip(seconds ? tr("Display time in seconds. Click to display frame indices. Entries snap to the nearest valid frame.") : tr("Display frame indices. Click to display time in seconds. Entries snap to the nearest valid frame."));
     modifierPanel_->setTimeline(frame,maximum+tail);
@@ -1779,7 +1795,7 @@ void MainWindow::stepUndo(bool redo) {
     project_.plySequence=target.plySequence;
     syncPlyTiming();
     if (!project_.plySequence.empty()) project_.time*=previousFps/info_.fps;
-    project_.time=std::clamp(project_.time,project_.in,project_.timelineEnd(info_.fps));
+    {const auto [first,last]=timeBounds();project_.time=std::clamp(project_.time,first,last);}
     if (viewport_->cropEditing() && !(project_.modifier() && project_.modifier()->type==ModifierType::Crop)) viewport_->setCropEditing(false);
     project_.showCropsAtFrame(currentFrame());viewport_->setCrop(project_.crop());
     undoBase_=project_;undoKey_=undoKey(project_);undoOpen_=false;
@@ -1891,9 +1907,31 @@ int MainWindow::timelineFrame(double displayedValue, bool tail) const {
     const int last=std::max(0,info_.frames-1)+(tail ? project_.morphTail(info_.fps) : 0);
     return int(std::clamp(std::round(displayedValue*(timelineSecondsButton_->isChecked() ? info_.fps : 1.0)),0.0,double(last)));
 }
+std::pair<double,double> MainWindow::timeBounds(const Project &project,double fps,double last) {
+    if (project.rangeLocked || project.morphTail(fps)>0) {
+        const double end=project.timelineEnd(fps);
+        return {project.rangeLocked ? project.in : 0.0,end};
+    }
+    return {0.0,std::max(project.timelineEnd(fps),last)};
+}
+std::pair<double,double> MainWindow::timeBounds() const {
+    return timeBounds(project_,info_.fps,info_.fps>0 ? double(std::max(0,info_.frames-1))/info_.fps : 0.0);
+}
+void MainWindow::stepFrames(int frames) {
+    if (!loaded_) return;
+    play(false);
+    setTime(std::clamp(project_.time+frames/info_.fps,project_.in,project_.timelineEnd(info_.fps)),true);
+}
+void MainWindow::keyPressEvent(QKeyEvent *event) {
+    if (loaded_ && !(event->modifiers() & ~Qt::KeypadModifier) && (event->key()==Qt::Key_Up || event->key()==Qt::Key_Down)) {
+        play(false);setTime(event->key()==Qt::Key_Up ? project_.in : project_.out,true);return;
+    }
+    QMainWindow::keyPressEvent(event);
+}
 void MainWindow::setTime(double seconds, bool edited) {
     if (!loaded_ || loading_) return;
-    seconds = std::clamp(std::round(seconds*info_.fps)/info_.fps, project_.in, project_.timelineEnd(info_.fps));
+    const auto [first,last]=timeBounds();
+    seconds = std::clamp(std::round(seconds*info_.fps)/info_.fps, first, last);
     if (std::abs(project_.time-seconds) < 1e-8) return;
     project_.time = seconds;if (playback_.isActive()) syncPlaybackUi();else syncUi();if (edited) dirty(); requestFrame();
 }
@@ -1955,7 +1993,8 @@ double MainWindow::playbackTime(double elapsed,bool *finished) const {
 }
 // The frame setTime() lands on for that time.
 int MainWindow::timelineFrameAt(double seconds) const {
-    return int(std::lround(std::clamp(std::round(seconds*info_.fps)/info_.fps,project_.in,project_.timelineEnd(info_.fps))*info_.fps));
+    const auto [first,last]=timeBounds();
+    return int(std::lround(std::clamp(std::round(seconds*info_.fps)/info_.fps,first,last)*info_.fps));
 }
 std::vector<PlaybackAhead::Upcoming> MainWindow::upcomingFrames() const {
     const double now=clock_.nsecsElapsed()/1e9;
@@ -2078,7 +2117,8 @@ void MainWindow::play(bool playing) {
     resumeAfterFit_.reset(); // playing or stopping by hand while a morph is fitted overrides going on after it
     if (playing && (!loaded_ || loading_)) return;
     if (playing) {
-        if (morphPlaying_==MorphPlay::None && project_.time >= project_.playbackEnd(info_.fps)) setTime(project_.in,false);
+        // From before Start (the range unlocked), playback starts at Start, as from its end.
+        if (morphPlaying_==MorphPlay::None && (project_.time >= project_.playbackEnd(info_.fps) || project_.time < project_.in-1e-9)) setTime(project_.in,false);
         playStart_ = project_.time; clock_.restart(); tickSeconds_=0; playback_.start();
     } else {
         // Frames decoded ahead go. The frame on screen stays; when the clock had reached one
@@ -2096,8 +2136,9 @@ void MainWindow::play(bool playing) {
     viewport_->setPlaybackRate(playing,info_.fps*project_.speed);
     syncAudio();
     playButton_->setIcon(transportIcon(style(),playing ? QStyle::SP_MediaPause : QStyle::SP_MediaPlay));
-    morphPlay_->setIcon(transportIcon(style(),playing && morphPlaying_==MorphPlay::Morph ? QStyle::SP_MediaPause : QStyle::SP_MediaPlay));
-    morphSeamPlay_->setIcon(transportIcon(style(),playing && morphPlaying_==MorphPlay::Seam ? QStyle::SP_MediaPause : QStyle::SP_MediaSeekForward));
+    // Whatever plays, both show Pause: either stops it (toggleMorphPlay).
+    morphPlay_->setIcon(transportIcon(style(),playing ? QStyle::SP_MediaPause : QStyle::SP_MediaPlay));
+    morphSeamPlay_->setIcon(transportIcon(style(),playing ? QStyle::SP_MediaPause : QStyle::SP_MediaSeekForward));
     syncMorphMarkers(); // hidden while playing
     if (!playing && wasPlaying) {
         syncUi(); // refresh properties evaluated during playback
@@ -2157,9 +2198,9 @@ void MainWindow::syncViewportPose() {
     viewport_->setTransform(project_.transformAtFrame(poseFrame()));
 }
 bool MainWindow::morphSelected() const {const auto *m=std::as_const(project_).modifier();return m && m->type==ModifierType::LoopMorph && m->enabled;}
-// Starts that playback, or stops it when it is the one playing.
+// Starts that playback, or stops whatever is playing.
 void MainWindow::toggleMorphPlay(MorphPlay mode) {
-    const bool start=morphPlaying_!=mode;play(false);
+    const bool start=!playback_.isActive();play(false);
     if (!start || !loaded_ || loading_ || !project_.morphFrames(info_.fps)) return;
     morphPlaying_=mode;play(true);
 }
