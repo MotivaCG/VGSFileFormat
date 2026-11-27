@@ -400,6 +400,10 @@ struct LossyOptions {
   // A spline that never leaves its mean by more than this is stored as one value.
   double toleranceRotation = 3 * 3.14159265358979323846 / 180, toleranceOpacity = 0.04,
          toleranceColor = 0.03;
+  // A track that the shared bones place further than this from the source (metres: its
+  // centre's distance plus its farthest axis tip at three standard deviations, the worst
+  // over its life, times its highest opacity) gets a bone of its own, posed as it is.
+  double ownBoneTolerance = 0.01;
   // Fitting threads: 0 uses the hardware's, up to 16.
   uint32_t threads = 0;
 };

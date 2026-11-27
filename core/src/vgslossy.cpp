@@ -339,7 +339,7 @@ DecodedChunk lossyChunk(const DecodedChunk &source, uint32_t shDegree, const Los
   auto mid = [&](size_t t) { return uint64_t(first[t]) + (uint64_t(end[t]) - first[t] + 1) / 2; };
 
   // ---- bones: k-means centres over the mid-life positions
-  const size_t K = std::max<size_t>(1, std::min<size_t>(o.bones, n));
+  size_t K = std::max<size_t>(1, std::min<size_t>(o.bones, n));
   std::vector<double> X(n * 3);
   for (size_t t = 0; t < n; ++t)
     for (int k = 0; k < 3; ++k)
@@ -466,56 +466,6 @@ DecodedChunk lossyChunk(const DecodedChunk &source, uint32_t shDegree, const Los
   if (n)
     kabsch();
 
-  // ---- bones quantised: rotation vectors and the bone centre's path
-  std::vector<double> centre(K * 3, 0.0), count(K, 0.0);
-  for (size_t t = 0; t < n; ++t) {
-    count[bone[t]] += 1;
-    for (int i = 0; i < 3; ++i)
-      centre[size_t(bone[t]) * 3 + size_t(i)] += local[t * 3 + size_t(i)];
-  }
-  for (size_t k = 0; k < K; ++k)
-    for (int i = 0; i < 3; ++i)
-      centre[k * 3 + size_t(i)] /= std::max(count[k], 1.0);
-  // Bones in Morton order of their centres, so tracks sorted by bone are near in space.
-  std::vector<uint32_t> boneOrder(K), boneLabel(K);
-  {
-    double lo[3] = {1e300, 1e300, 1e300};
-    for (size_t k = 0; k < K; ++k)
-      for (int i = 0; i < 3; ++i)
-        lo[i] = std::min(lo[i], centre[k * 3 + size_t(i)]);
-    std::vector<uint64_t> key(K);
-    for (size_t k = 0; k < K; ++k) {
-      int64_t q[3];
-      for (int i = 0; i < 3; ++i)
-        q[i] = int64_t(std::min(2097151.0, std::max(0.0, (centre[k * 3 + size_t(i)] - lo[i]) / 1e-3)));
-      key[k] = morton(q);
-    }
-    std::iota(boneOrder.begin(), boneOrder.end(), 0u);
-    std::stable_sort(boneOrder.begin(), boneOrder.end(), [&](uint32_t a, uint32_t b) { return key[a] < key[b]; });
-    for (size_t k = 0; k < K; ++k)
-      boneLabel[boneOrder[k]] = uint32_t(k);
-  }
-  std::vector<int64_t> qRot(size_t(S) * K * 3), qPos(size_t(S) * K * 3);
-  std::vector<Quat> poseQ(size_t(S) * K);           // dequantised, as the reader has them
-  std::vector<double> poseO(size_t(S) * K * 3);
-  for (uint64_t s = 0; s < S; ++s)
-    for (size_t k = 0; k < K; ++k) {
-      double v[3], o3[3];
-      logq(boneQ[s * K + k], v);
-      rotate(boneQ[s * K + k], &centre[k * 3], o3);
-      double vq[3];
-      for (int i = 0; i < 3; ++i) {
-        qRot[(s * K + k) * 3 + size_t(i)] = field(v[i], o.qBoneRotation, "bone rotation");
-        vq[i] = double(qRot[(s * K + k) * 3 + size_t(i)]) * o.qBoneRotation;
-        qPos[(s * K + k) * 3 + size_t(i)] = field(o3[i] + boneT[(s * K + k) * 3 + size_t(i)], o.qBonePosition, "bone position");
-        poseO[(s * K + k) * 3 + size_t(i)] = double(qPos[(s * K + k) * 3 + size_t(i)]) * o.qBonePosition;
-      }
-      // Through float, as the reader holds it.
-      const Quat e = expq(vq);
-      poseQ[s * K + k] = normalized({float(e.x), float(e.y), float(e.z), float(e.w)});
-    }
-
-  // ---- tracks
   const int deg[3] = {o.rotationDegree, o.opacityDegree, o.colorDegree};
   const int knot[3] = {o.rotationKnot, o.opacityKnot, o.colorKnot};
   struct Track {
@@ -525,148 +475,298 @@ DecodedChunk lossyChunk(const DecodedChunk &source, uint32_t shDegree, const Los
     std::vector<double> coefs[3];
     float logScale[3];
   };
-  std::vector<Track> tracks(n);
-  parallelFor(n, threads, [&](size_t begin, size_t stop, size_t) {
-    std::vector<double> values, B, A, rhs;
-    for (size_t t = begin; t < stop; ++t) {
-      Track &tr = tracks[t];
-      const size_t k = bone[t];
+  std::vector<Track> tracks;
+  std::vector<uint32_t> boneOrder, boneLabel;
+  std::vector<int64_t> qRot, qPos;
+  std::vector<Quat> poseQ;                           // dequantised, as the reader has them
+  std::vector<double> centre, poseO;
+  // How far each track, as the reader will evaluate it, lands from the source: see below.
+  std::vector<double> miss(n, 0.0);
+  for (int pass = 0;; ++pass) {
+    // ---- bones quantised: rotation vectors and the bone centre's path
+    centre.assign(K * 3, 0.0);
+    std::vector<double> count(K, 0.0);
+    for (size_t t = 0; t < n; ++t) {
+      count[bone[t]] += 1;
       for (int i = 0; i < 3; ++i)
-        tr.local[i] = field(local[t * 3 + size_t(i)] - centre[k * 3 + size_t(i)], o.qLocal, "local position");
-      const uint64_t b = first[t], e = end[t], L = e - b + 1, m = b + L / 2;
-      // Rotation relative to the bone, sign-continuous about mid-life.
-      std::vector<Quat> rel(L);
-      for (uint64_t s = b; s <= e; ++s)
-        rel[s - b] = mul(conj(poseQ[s * K + k]), normalized(R(t, s)));
-      const Quat ref = rel[m - b];
-      for (auto &q : rel)
-        if (dot(q, ref) < 0)
-          q = {-q.x, -q.y, -q.z, -q.w};
-      // Base: smallest three of w x y z at 8 bits, dequantised as the reader does.
-      {
-        const Quat r = normalized(ref);
-        double wxyz[4] = {r.w, r.x, r.y, r.z};
-        int big = 0;
-        for (int i = 1; i < 4; ++i)
-          if (std::abs(wxyz[i]) > std::abs(wxyz[big]))
-            big = i;
-        if (wxyz[big] < 0)
-          for (double &c : wxyz)
-            c = -c;
-        double dq[4], sum = 0;
-        for (int i = 0, j = 0; i < 4; ++i) {
-          if (i == big)
-            continue;
-          const int code = int(std::min(255.0, std::max(0.0, std::round((wxyz[i] / std::sqrt(2.0) + 0.5) * 255))));
-          tr.rotation[j++] = uint8_t(code);
-          dq[i] = (float(code) / 255.0f - 0.5f) * 1.41421356237f;
-          sum += dq[i] * dq[i];
-        }
-        tr.rotation[3] = uint8_t(big);
-        dq[big] = std::sqrt(std::max(0.0, 1 - sum));
-        const Quat base = normalized({dq[1], dq[2], dq[3], dq[0]});
-        // Values per sample: residual rotation vector, opacity, colour.
-        values.assign(size_t(L) * 7, 0.0);
-        for (uint64_t s = b; s <= e; ++s) {
-          // The residual's vector as the reader maps it back: 2 xyz / w, w kept positive.
-          Quat d = mul(conj(base), rel[s - b]);
-          if (d.w < 0)
-            d = {-d.x, -d.y, -d.z, -d.w};
-          // Past 170 degrees the vector runs off to infinity; the few tracks that turn that
-          // far from their mid-life pose against their bone stop there.
-          const double w = std::max(d.w, std::cos(85.0 * Pi / 180) * std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z));
-          const double v[3] = {2 * d.x / w, 2 * d.y / w, 2 * d.z / w};
-          double *row = &values[(s - b) * 7];
-          for (int i = 0; i < 3; ++i)
-            row[i] = v[i];
-          row[3] = frames[size_t(s)].opacity[index[t]];
-          for (int i = 0; i < 3; ++i)
-            row[4 + i] = frames[size_t(s)].colorDc[size_t(index[t]) * 3 + size_t(i)];
-        }
-      }
-      const int offset[3] = {0, 3, 4}, width[3] = {3, 1, 3};
-      const double tol[3] = {o.toleranceRotation, o.toleranceOpacity, o.toleranceColor};
-      for (int sp = 0; sp < 3; ++sp) {
-        const int w = width[sp];
-        double mean[3] = {0, 0, 0}, dev = 0;
-        for (uint64_t s = 0; s < L; ++s)
-          for (int i = 0; i < w; ++i)
-            mean[i] += values[s * 7 + size_t(offset[sp] + i)] / double(L);
-        for (uint64_t s = 0; s < L; ++s) {
-          double d = 0;
-          for (int i = 0; i < w; ++i) {
-            const double x = values[s * 7 + size_t(offset[sp] + i)] - mean[i];
-            d = sp == 0 ? d + x * x : std::max(d, std::abs(x));
-          }
-          dev = std::max(dev, sp == 0 ? std::sqrt(d) : d);
-        }
-        if (dev < tol[sp]) {
-          tr.mode |= uint8_t(1 << sp);
-          tr.coefs[sp].assign(mean, mean + w);
-          continue;
-        }
-        // Least squares on the samples of the life, with a ridge towards the life's mean.
-        // A basis the samples barely touch (a value of 5e-4 at the edge of a degree-2 life)
-        // is otherwise free to take thousands of radians, out of its 21-bit field; this
-        // keeps it near the mean and is negligible beside a basis the samples cover.
-        const int j0 = int(b) / knot[sp] - deg[sp];
-        const size_t M = size_t(detail::splineCount(deg[sp], knot[sp], b, e));
-        B.assign(size_t(L) * M, 0.0);
-        for (uint64_t s = b; s <= e; ++s)
-          for (size_t c = 0; c < M; ++c)
-            B[(s - b) * M + c] = detail::splineBasis(deg[sp], float(double(s) / knot[sp] - double(j0) - double(c)));
-        A.assign(M * M, 0.0);
-        rhs.assign(M * size_t(w), 0.0);
-        for (uint64_t s = 0; s < L; ++s)
-          for (size_t c = 0; c < M; ++c) {
-            for (size_t d = 0; d < M; ++d)
-              A[c * M + d] += B[s * M + c] * B[s * M + d];
-            for (int i = 0; i < w; ++i)
-              rhs[c * size_t(w) + size_t(i)] += B[s * M + c] * values[s * 7 + size_t(offset[sp] + i)];
-          }
-        constexpr double ridge = 1e-3;
-        for (size_t c = 0; c < M; ++c) {
-          A[c * M + c] += ridge;
-          for (int i = 0; i < w; ++i)
-            rhs[c * size_t(w) + size_t(i)] += ridge * mean[i];
-        }
-        // Cholesky, small and positive definite.
-        for (size_t c = 0; c < M; ++c) {
-          for (size_t d = 0; d < c; ++d)
-            A[c * M + c] -= A[c * M + d] * A[c * M + d];
-          A[c * M + c] = std::sqrt(std::max(A[c * M + c], 1e-30));
-          for (size_t r = c + 1; r < M; ++r) {
-            for (size_t d = 0; d < c; ++d)
-              A[r * M + c] -= A[r * M + d] * A[c * M + d];
-            A[r * M + c] /= A[c * M + c];
-          }
-        }
-        tr.coefs[sp].assign(M * size_t(w), 0.0);
-        for (int i = 0; i < w; ++i) {
-          std::vector<double> y(M);
-          for (size_t c = 0; c < M; ++c) {
-            double v = rhs[c * size_t(w) + size_t(i)];
-            for (size_t d = 0; d < c; ++d)
-              v -= A[c * M + d] * y[d];
-            y[c] = v / A[c * M + c];
-          }
-          for (size_t c = M; c-- > 0;) {
-            double v = y[c];
-            for (size_t d = c + 1; d < M; ++d)
-              v -= A[d * M + c] * tr.coefs[sp][d * size_t(w) + size_t(i)];
-            tr.coefs[sp][c * size_t(w) + size_t(i)] = v / A[c * M + c];
-          }
-        }
-      }
-      // Scale: the life's mean log scale.
-      for (int i = 0; i < 3; ++i) {
-        double sum = 0;
-        for (uint64_t s = b; s <= e; ++s)
-          sum += std::log(std::max(1e-30f, frames[size_t(s)].scale[size_t(index[t]) * 3 + size_t(i)]));
-        tr.logScale[i] = float(sum / double(L));
-      }
+        centre[size_t(bone[t]) * 3 + size_t(i)] += local[t * 3 + size_t(i)];
     }
-  });
+    for (size_t k = 0; k < K; ++k)
+      for (int i = 0; i < 3; ++i)
+        centre[k * 3 + size_t(i)] /= std::max(count[k], 1.0);
+    // Bones in Morton order of their centres, so tracks sorted by bone are near in space.
+    boneOrder.assign(K, 0);
+    boneLabel.assign(K, 0);
+    {
+      double lo[3] = {1e300, 1e300, 1e300};
+      for (size_t k = 0; k < K; ++k)
+        for (int i = 0; i < 3; ++i)
+          lo[i] = std::min(lo[i], centre[k * 3 + size_t(i)]);
+      std::vector<uint64_t> key(K);
+      for (size_t k = 0; k < K; ++k) {
+        int64_t q[3];
+        for (int i = 0; i < 3; ++i)
+          q[i] = int64_t(std::min(2097151.0, std::max(0.0, (centre[k * 3 + size_t(i)] - lo[i]) / 1e-3)));
+        key[k] = morton(q);
+      }
+      std::iota(boneOrder.begin(), boneOrder.end(), 0u);
+      std::stable_sort(boneOrder.begin(), boneOrder.end(), [&](uint32_t a, uint32_t b) { return key[a] < key[b]; });
+      for (size_t k = 0; k < K; ++k)
+        boneLabel[boneOrder[k]] = uint32_t(k);
+    }
+    qRot.assign(size_t(S) * K * 3, 0);
+    qPos.assign(size_t(S) * K * 3, 0);
+    poseQ.assign(size_t(S) * K, Quat{});
+    poseO.assign(size_t(S) * K * 3, 0.0);
+    for (uint64_t s = 0; s < S; ++s)
+      for (size_t k = 0; k < K; ++k) {
+        double v[3], o3[3];
+        logq(boneQ[s * K + k], v);
+        rotate(boneQ[s * K + k], &centre[k * 3], o3);
+        double vq[3];
+        for (int i = 0; i < 3; ++i) {
+          qRot[(s * K + k) * 3 + size_t(i)] = field(v[i], o.qBoneRotation, "bone rotation");
+          vq[i] = double(qRot[(s * K + k) * 3 + size_t(i)]) * o.qBoneRotation;
+          qPos[(s * K + k) * 3 + size_t(i)] = field(o3[i] + boneT[(s * K + k) * 3 + size_t(i)], o.qBonePosition, "bone position");
+          poseO[(s * K + k) * 3 + size_t(i)] = double(qPos[(s * K + k) * 3 + size_t(i)]) * o.qBonePosition;
+        }
+        // Through float, as the reader holds it.
+        const Quat e = expq(vq);
+        poseQ[s * K + k] = normalized({float(e.x), float(e.y), float(e.z), float(e.w)});
+      }
+
+    // ---- tracks
+    tracks.assign(n, Track{});
+    parallelFor(n, threads, [&](size_t begin, size_t stop, size_t) {
+      std::vector<double> values, B, A, rhs;
+      for (size_t t = begin; t < stop; ++t) {
+        Track &tr = tracks[t];
+        const size_t k = bone[t];
+        for (int i = 0; i < 3; ++i)
+          tr.local[i] = field(local[t * 3 + size_t(i)] - centre[k * 3 + size_t(i)], o.qLocal, "local position");
+        const uint64_t b = first[t], e = end[t], L = e - b + 1, m = b + L / 2;
+        // Rotation relative to the bone, sign-continuous about mid-life.
+        std::vector<Quat> rel(L);
+        for (uint64_t s = b; s <= e; ++s)
+          rel[s - b] = mul(conj(poseQ[s * K + k]), normalized(R(t, s)));
+        const Quat ref = rel[m - b];
+        for (auto &q : rel)
+          if (dot(q, ref) < 0)
+            q = {-q.x, -q.y, -q.z, -q.w};
+        // Base: smallest three of w x y z at 8 bits, dequantised as the reader does.
+        Quat base;
+        {
+          const Quat r = normalized(ref);
+          double wxyz[4] = {r.w, r.x, r.y, r.z};
+          int big = 0;
+          for (int i = 1; i < 4; ++i)
+            if (std::abs(wxyz[i]) > std::abs(wxyz[big]))
+              big = i;
+          if (wxyz[big] < 0)
+            for (double &c : wxyz)
+              c = -c;
+          double dq[4], sum = 0;
+          for (int i = 0, j = 0; i < 4; ++i) {
+            if (i == big)
+              continue;
+            const int code = int(std::min(255.0, std::max(0.0, std::round((wxyz[i] / std::sqrt(2.0) + 0.5) * 255))));
+            tr.rotation[j++] = uint8_t(code);
+            dq[i] = (float(code) / 255.0f - 0.5f) * 1.41421356237f;
+            sum += dq[i] * dq[i];
+          }
+          tr.rotation[3] = uint8_t(big);
+          dq[big] = std::sqrt(std::max(0.0, 1 - sum));
+          base = normalized({dq[1], dq[2], dq[3], dq[0]});
+          // Values per sample: residual rotation vector, opacity, colour.
+          values.assign(size_t(L) * 7, 0.0);
+          for (uint64_t s = b; s <= e; ++s) {
+            // The residual's vector as the reader maps it back: 2 xyz / w, w kept positive.
+            Quat d = mul(conj(base), rel[s - b]);
+            if (d.w < 0)
+              d = {-d.x, -d.y, -d.z, -d.w};
+            // Past 170 degrees the vector runs off to infinity; the few tracks that turn that
+            // far from their mid-life pose against their bone stop there.
+            const double w = std::max(d.w, std::cos(85.0 * Pi / 180) * std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z));
+            const double v[3] = {2 * d.x / w, 2 * d.y / w, 2 * d.z / w};
+            double *row = &values[(s - b) * 7];
+            for (int i = 0; i < 3; ++i)
+              row[i] = v[i];
+            row[3] = frames[size_t(s)].opacity[index[t]];
+            for (int i = 0; i < 3; ++i)
+              row[4 + i] = frames[size_t(s)].colorDc[size_t(index[t]) * 3 + size_t(i)];
+          }
+        }
+        const int offset[3] = {0, 3, 4}, width[3] = {3, 1, 3};
+        const double tol[3] = {o.toleranceRotation, o.toleranceOpacity, o.toleranceColor};
+        for (int sp = 0; sp < 3; ++sp) {
+          const int w = width[sp];
+          double mean[3] = {0, 0, 0}, dev = 0;
+          for (uint64_t s = 0; s < L; ++s)
+            for (int i = 0; i < w; ++i)
+              mean[i] += values[s * 7 + size_t(offset[sp] + i)] / double(L);
+          for (uint64_t s = 0; s < L; ++s) {
+            double d = 0;
+            for (int i = 0; i < w; ++i) {
+              const double x = values[s * 7 + size_t(offset[sp] + i)] - mean[i];
+              d = sp == 0 ? d + x * x : std::max(d, std::abs(x));
+            }
+            dev = std::max(dev, sp == 0 ? std::sqrt(d) : d);
+          }
+          if (dev < tol[sp]) {
+            tr.mode |= uint8_t(1 << sp);
+            tr.coefs[sp].assign(mean, mean + w);
+            continue;
+          }
+          // Least squares on the samples of the life, with a ridge towards the life's mean.
+          // A basis the samples barely touch (a value of 5e-4 at the edge of a degree-2 life)
+          // is otherwise free to take thousands of radians, out of its 21-bit field; this
+          // keeps it near the mean and is negligible beside a basis the samples cover.
+          const int j0 = int(b) / knot[sp] - deg[sp];
+          const size_t M = size_t(detail::splineCount(deg[sp], knot[sp], b, e));
+          B.assign(size_t(L) * M, 0.0);
+          for (uint64_t s = b; s <= e; ++s)
+            for (size_t c = 0; c < M; ++c)
+              B[(s - b) * M + c] = detail::splineBasis(deg[sp], float(double(s) / knot[sp] - double(j0) - double(c)));
+          A.assign(M * M, 0.0);
+          rhs.assign(M * size_t(w), 0.0);
+          for (uint64_t s = 0; s < L; ++s)
+            for (size_t c = 0; c < M; ++c) {
+              for (size_t d = 0; d < M; ++d)
+                A[c * M + d] += B[s * M + c] * B[s * M + d];
+              for (int i = 0; i < w; ++i)
+                rhs[c * size_t(w) + size_t(i)] += B[s * M + c] * values[s * 7 + size_t(offset[sp] + i)];
+            }
+          constexpr double ridge = 1e-3;
+          for (size_t c = 0; c < M; ++c) {
+            A[c * M + c] += ridge;
+            for (int i = 0; i < w; ++i)
+              rhs[c * size_t(w) + size_t(i)] += ridge * mean[i];
+          }
+          // Cholesky, small and positive definite.
+          for (size_t c = 0; c < M; ++c) {
+            for (size_t d = 0; d < c; ++d)
+              A[c * M + c] -= A[c * M + d] * A[c * M + d];
+            A[c * M + c] = std::sqrt(std::max(A[c * M + c], 1e-30));
+            for (size_t r = c + 1; r < M; ++r) {
+              for (size_t d = 0; d < c; ++d)
+                A[r * M + c] -= A[r * M + d] * A[c * M + d];
+              A[r * M + c] /= A[c * M + c];
+            }
+          }
+          tr.coefs[sp].assign(M * size_t(w), 0.0);
+          for (int i = 0; i < w; ++i) {
+            std::vector<double> y(M);
+            for (size_t c = 0; c < M; ++c) {
+              double v = rhs[c * size_t(w) + size_t(i)];
+              for (size_t d = 0; d < c; ++d)
+                v -= A[c * M + d] * y[d];
+              y[c] = v / A[c * M + c];
+            }
+            for (size_t c = M; c-- > 0;) {
+              double v = y[c];
+              for (size_t d = c + 1; d < M; ++d)
+                v -= A[d * M + c] * tr.coefs[sp][d * size_t(w) + size_t(i)];
+              tr.coefs[sp][c * size_t(w) + size_t(i)] = v / A[c * M + c];
+            }
+          }
+        }
+        // Scale: the life's mean log scale.
+        for (int i = 0; i < 3; ++i) {
+          double sum = 0;
+          for (uint64_t s = b; s <= e; ++s)
+            sum += std::log(std::max(1e-30f, frames[size_t(s)].scale[size_t(index[t]) * 3 + size_t(i)]));
+          tr.logScale[i] = float(sum / double(L));
+        }
+        // What the reader will make of it at each sample: the centre's distance from the
+        // source plus the farthest of its axis tips (three standard deviations), the worst
+        // over the life, times the track's highest opacity: what shows.
+        double worst = 0, opacity = 0;
+        for (uint64_t s = b; s <= e; ++s) {
+          double v[3] = {0, 0, 0};
+          if (tr.mode & 1) {
+            for (int i = 0; i < 3; ++i)
+              v[i] = std::round(tr.coefs[0][size_t(i)] / o.qRotation) * o.qRotation;
+          } else {
+            const int j0 = int(b) / knot[0] - deg[0];
+            for (size_t c = 0; c < tr.coefs[0].size() / 3; ++c) {
+              const double w = detail::splineBasis(deg[0], float(double(s) / knot[0] - double(j0) - double(c)));
+              for (int i = 0; i < 3; ++i)
+                v[i] += w * std::round(tr.coefs[0][c * 3 + size_t(i)] / o.qRotation) * o.qRotation;
+            }
+          }
+          const Quat res = normalized({v[0] / 2, v[1] / 2, v[2] / 2, 1});
+          const Quat &bq = poseQ[s * K + k];
+          const Quat got = normalized(mul(mul(bq, base), res)), want = normalized(R(t, s));
+          const double lq[3] = {double(tr.local[0]) * o.qLocal, double(tr.local[1]) * o.qLocal,
+                                double(tr.local[2]) * o.qLocal};
+          double at[3], d = 0;
+          rotate(bq, lq, at);
+          for (int i = 0; i < 3; ++i) {
+            const double x = poseO[(s * K + k) * 3 + size_t(i)] + at[i] - P(t, s, i);
+            d += x * x;
+          }
+          const float *sc = &frames[size_t(s)].scale[size_t(index[t]) * 3];
+          double tip = 0;
+          for (int ax = 0; ax < 3; ++ax) {
+            double axis[3] = {0, 0, 0}, ua[3], ub[3];
+            axis[ax] = 3.0 * sc[ax];
+            rotate(got, axis, ua);
+            rotate(want, axis, ub);
+            tip = std::max(tip, std::sqrt((ua[0] - ub[0]) * (ua[0] - ub[0]) + (ua[1] - ub[1]) * (ua[1] - ub[1]) +
+                                          (ua[2] - ub[2]) * (ua[2] - ub[2])));
+          }
+          worst = std::max(worst, std::sqrt(d) + tip);
+          opacity = std::max(opacity, double(frames[size_t(s)].opacity[index[t]]));
+        }
+        miss[t] = worst * std::min(1.0, opacity);
+      }
+    });
+
+    // ---- tracks the bones cannot carry get a bone of their own, posed as the track is at
+    // every sample: exact up to the bone quantisation, at 16 bytes a sample before coding.
+    if (pass == 1 || !n)
+      break;
+    std::vector<uint32_t> own;
+    for (size_t t = 0; t < n; ++t)
+      if (miss[t] > o.ownBoneTolerance)
+        own.push_back(uint32_t(t));
+    if (own.empty())
+      break;
+    std::stable_sort(own.begin(), own.end(), [&](uint32_t a, uint32_t b) { return miss[a] > miss[b]; });
+    own.resize(std::min(own.size(), size_t(65536) - K));
+    if (own.empty())
+      break;
+    {
+      const size_t K2 = K + own.size();
+      std::vector<Quat> q2(size_t(S) * K2);
+      std::vector<double> t2(size_t(S) * K2 * 3, 0.0);
+      for (uint64_t s = 0; s < S; ++s)
+        for (size_t k = 0; k < K; ++k) {
+          q2[s * K2 + k] = boneQ[s * K + k];
+          for (int i = 0; i < 3; ++i)
+            t2[(s * K2 + k) * 3 + size_t(i)] = boneT[(s * K + k) * 3 + size_t(i)];
+        }
+      for (size_t j = 0; j < own.size(); ++j) {
+        const size_t t = own[j], k = K + j;
+        Quat prev{};
+        for (uint64_t s = 0; s < S; ++s) {
+          const uint64_t at = std::min<uint64_t>(std::max<uint64_t>(s, first[t]), end[t]);
+          Quat q = normalized(R(t, at));
+          if (s && dot(q, prev) < 0)
+            q = {-q.x, -q.y, -q.z, -q.w};
+          q2[s * K2 + k] = prev = q;
+          for (int i = 0; i < 3; ++i)
+            t2[(s * K2 + k) * 3 + size_t(i)] = P(t, at, i);
+        }
+        bone[t] = uint32_t(k);
+        for (int i = 0; i < 3; ++i)
+          local[t * 3 + size_t(i)] = 0;
+      }
+      boneQ = std::move(q2);
+      boneT = std::move(t2);
+      K = K2;
+    }
+  }
 
   // ---- codebooks
   std::vector<float> scaleValues, colorValues;

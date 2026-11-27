@@ -871,7 +871,7 @@ compatible.
 Encodings 0 and 2 keep what their source holds. Encoding 3 is what a writer chooses when it
 saves **lossy**: under half the size of the same capture in encoding 0, at a visible but
 small loss, and cheaper to play. On `ani_baila` (3 s, about 100,000 live splats per frame)
-it measured 12.5 MB against 27.5 MB (46%), PSNR 36.3 dB on the subject and 45.4 dB over
+it measured 12.5 MB against 27.5 MB (46%) before own bones (below; 15.1 MB with them), PSNR 36.3 dB on the subject and 45.4 dB over
 the image against the encoding-0 frames, live splats within 0.8 mm of the source's (median;
 2.6 mm at p90). Opening a chunk costs about what encoding 0's does (37 against 43 ms on one
 thread), and a frame with SH 13.5 against 15.1 ms. Nothing in it is trained: the encoder
@@ -1004,15 +1004,23 @@ The encoder reads an encoding-0 capture, chunk by chunk, at its samples:
    whose poses reproduce its path best. Poses are quantised, the origin as the bone centre.
 2. **Tracks.** Rotation relative to the bone at mid-life as the base, the rest a rotation
    vector; opacity, colour and that rotation vector fitted by least squares on the samples
-   of the life, a constant when no sample deviates from the mean by more than a tolerance.
-3. **Codebooks.** Scale and colour books by Lloyd iterations over all values of the chunk;
+   of the life, with a small ridge towards the life's mean, a constant when no sample
+   deviates from the mean by more than a tolerance.
+3. **Own bones.** Each track is evaluated as a reader will, quantised; one whose centre's
+   distance plus farthest axis tip (three standard deviations), worst over its life, times
+   its highest opacity exceeds a tolerance gets a bone of its own, posed as the track is at
+   every sample, and is fitted again on it. These are mostly large splats on cloth that turn
+   faster than a spline every 32 samples follows; without them their tips stuck out of the
+   surface by centimetres.
+4. **Codebooks.** Scale and colour books by Lloyd iterations over all values of the chunk;
    SH as the life's mean per record, clustered into a palette whose coefficients go through
    the SH book.
 
 The measured configuration: 2,048 bones, `qLocal` 0.1 mm, `qBonePosition` 0.2 mm,
 `qBoneRotation` 0.05°, `qRotation` 0.5°; rotation degree 2 every 32 samples, opacity degree 1
-every 8, colour degree 1 every 16; constant below 3°, 0.04 opacity and 0.03 colour; a
-4,096-entry SH palette.
+every 8, colour degree 1 every 16; constant below 3°, 0.04 opacity and 0.03 colour; own
+bones above 10 mm; a 4,096-entry SH palette. Own bones took `ani_baila` from 47% to 55% of
+encoding 0 (about 5,000 of 118,000 tracks in its first chunk) and `arabs` from 35.6% to 36.0%.
 
 ## Reading and writing one
 
