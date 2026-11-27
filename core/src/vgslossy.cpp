@@ -9,7 +9,9 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <exception>
 #include <limits>
+#include <string>
 #include <numeric>
 #include <thread>
 
@@ -25,11 +27,22 @@ template <class F> void parallelFor(size_t n, size_t threads, F &&f) {
     f(size_t(0), n, size_t(0));
     return;
   }
+  // An exception escaping a thread ends the process: the first one is rethrown here.
   std::vector<std::thread> pool;
+  std::vector<std::exception_ptr> failed(threads);
   for (size_t t = 0; t < threads; ++t)
-    pool.emplace_back([&, t] { f(n * t / threads, n * (t + 1) / threads, t); });
+    pool.emplace_back([&, t] {
+      try {
+        f(n * t / threads, n * (t + 1) / threads, t);
+      } catch (...) {
+        failed[t] = std::current_exception();
+      }
+    });
   for (auto &th : pool)
     th.join();
+  for (const auto &e : failed)
+    if (e)
+      std::rethrow_exception(e);
 }
 
 // ---- small maths ---------------------------------------------------------------------
@@ -114,13 +127,17 @@ Quat horn(const double S[9]) {
 }
 
 uint64_t zigzag(int64_t v) { return (uint64_t(v) << 1) ^ uint64_t(v >> 63); }
-int64_t field(double v, double step) {
+int64_t field(double v, double step, const char *what) {
   const double q = std::round(v / step);
   if (!(std::abs(q) < double(1 << 20) - 1))
-    throw Error("lossy value outside its 21-bit field");
+    throw Error(std::string("lossy ") + what + " outside its 21-bit field: " + std::to_string(v));
   return int64_t(q);
 }
 uint64_t pack21(int64_t a, int64_t b, int64_t c) {
+  // A bone's steps are differences of fields, so they can need a bit more than either.
+  for (const int64_t v : {a, b, c})
+    if (v >= (int64_t(1) << 20) || v < -(int64_t(1) << 20))
+      throw Error("lossy step outside its 21-bit field");
   return zigzag(a) | (zigzag(b) << 21) | (zigzag(c) << 42);
 }
 
@@ -488,9 +505,9 @@ DecodedChunk lossyChunk(const DecodedChunk &source, uint32_t shDegree, const Los
       rotate(boneQ[s * K + k], &centre[k * 3], o3);
       double vq[3];
       for (int i = 0; i < 3; ++i) {
-        qRot[(s * K + k) * 3 + size_t(i)] = field(v[i], o.qBoneRotation);
+        qRot[(s * K + k) * 3 + size_t(i)] = field(v[i], o.qBoneRotation, "bone rotation");
         vq[i] = double(qRot[(s * K + k) * 3 + size_t(i)]) * o.qBoneRotation;
-        qPos[(s * K + k) * 3 + size_t(i)] = field(o3[i] + boneT[(s * K + k) * 3 + size_t(i)], o.qBonePosition);
+        qPos[(s * K + k) * 3 + size_t(i)] = field(o3[i] + boneT[(s * K + k) * 3 + size_t(i)], o.qBonePosition, "bone position");
         poseO[(s * K + k) * 3 + size_t(i)] = double(qPos[(s * K + k) * 3 + size_t(i)]) * o.qBonePosition;
       }
       // Through float, as the reader holds it.
@@ -515,7 +532,7 @@ DecodedChunk lossyChunk(const DecodedChunk &source, uint32_t shDegree, const Los
       Track &tr = tracks[t];
       const size_t k = bone[t];
       for (int i = 0; i < 3; ++i)
-        tr.local[i] = field(local[t * 3 + size_t(i)] - centre[k * 3 + size_t(i)], o.qLocal);
+        tr.local[i] = field(local[t * 3 + size_t(i)] - centre[k * 3 + size_t(i)], o.qLocal, "local position");
       const uint64_t b = first[t], e = end[t], L = e - b + 1, m = b + L / 2;
       // Rotation relative to the bone, sign-continuous about mid-life.
       std::vector<Quat> rel(L);
@@ -588,8 +605,10 @@ DecodedChunk lossyChunk(const DecodedChunk &source, uint32_t shDegree, const Los
           tr.coefs[sp].assign(mean, mean + w);
           continue;
         }
-        // Least squares on the samples of the life, a little ridge for bases the samples
-        // barely touch (their coefficients stay near zero).
+        // Least squares on the samples of the life, with a ridge towards the life's mean.
+        // A basis the samples barely touch (a value of 5e-4 at the edge of a degree-2 life)
+        // is otherwise free to take thousands of radians, out of its 21-bit field; this
+        // keeps it near the mean and is negligible beside a basis the samples cover.
         const int j0 = int(b) / knot[sp] - deg[sp];
         const size_t M = size_t(detail::splineCount(deg[sp], knot[sp], b, e));
         B.assign(size_t(L) * M, 0.0);
@@ -605,8 +624,12 @@ DecodedChunk lossyChunk(const DecodedChunk &source, uint32_t shDegree, const Los
             for (int i = 0; i < w; ++i)
               rhs[c * size_t(w) + size_t(i)] += B[s * M + c] * values[s * 7 + size_t(offset[sp] + i)];
           }
-        for (size_t c = 0; c < M; ++c)
-          A[c * M + c] += 1e-6;
+        constexpr double ridge = 1e-3;
+        for (size_t c = 0; c < M; ++c) {
+          A[c * M + c] += ridge;
+          for (int i = 0; i < w; ++i)
+            rhs[c * size_t(w) + size_t(i)] += ridge * mean[i];
+        }
         // Cholesky, small and positive definite.
         for (size_t c = 0; c < M; ++c) {
           for (size_t d = 0; d < c; ++d)
@@ -783,8 +806,8 @@ DecodedChunk lossyChunk(const DecodedChunk &source, uint32_t shDegree, const Los
       if (withNormals)
         normals.insert(normals.end(), &normalCodes[t * 2], &normalCodes[t * 2] + 2);
       for (size_t c = 0; c < tr.coefs[0].size(); c += 3)
-        put(rc, pack21(field(tr.coefs[0][c], o.qRotation), field(tr.coefs[0][c + 1], o.qRotation),
-                       field(tr.coefs[0][c + 2], o.qRotation)));
+        put(rc, pack21(field(tr.coefs[0][c], o.qRotation, "rotation coefficient"), field(tr.coefs[0][c + 1], o.qRotation, "rotation coefficient"),
+                       field(tr.coefs[0][c + 2], o.qRotation, "rotation coefficient")));
       for (double v : tr.coefs[1])
         oc.push_back(uint8_t(std::min(255.0, std::max(0.0, std::round(v * 255)))));
       for (double v : tr.coefs[2])
