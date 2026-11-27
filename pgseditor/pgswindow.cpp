@@ -1072,7 +1072,7 @@ bool PgsWindow::meshDialog() {
     const auto &s=project_.mesh;
     auto *triangles=combo({{"50 000",50000},{"100 000",100000},{tr("200 000 (default)"),200000},{"400 000",400000},{"800 000",800000}},s.triangles);
     auto *texture=combo({{"1024",1024},{"2048",2048},{tr("4096 (default)"),4096},{"8192",8192}},s.textureSize);
-    auto *voxel=combo({{tr("2 mm (finer, slower)"),2.0},{tr("3 mm (default)"),3.0},{"5 mm",5.0}},double(s.voxelMm));
+    auto *voxel=combo({{tr("2 mm (default)"),2.0},{tr("3 mm (faster)"),3.0},{"5 mm",5.0}},double(s.voxelMm));
     auto *normalMap=new QCheckBox(tr("Normal map"));normalMap->setChecked(s.normalMap);
     form->addRow(tr("Main mesh, triangles"),triangles);form->addRow(tr("Texture"),texture);form->addRow(tr("Volume voxel"),voxel);form->addRow(QString(),normalMap);
     layout->addLayout(form);

@@ -19,9 +19,9 @@ struct MeshSettings {
     QVector<int> lods{40000, 3000};  // lower LODs sharing its textures; the last is the "low" one
     int textureSize = 4096;
     bool normalMap = true;
-    float voxelMm = 3;               // TSDF voxel
+    float voxelMm = 2;               // TSDF voxel
     int virtualResolution = 1024;    // the virtual views rendered from the splats
-    bool denoise = true;
+    bool denoise = false;
     QJsonObject json() const;
     static MeshSettings fromJson(const QJsonObject &);
     bool operator==(const MeshSettings &o) const { return json()==o.json(); }

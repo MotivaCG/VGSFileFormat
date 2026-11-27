@@ -25,7 +25,7 @@ shares (viewport, export, normals) from `../editor`; it is supplied under the
   its images) the first time, unless one is beside the PLY (the folder itself,
   `undistorted\sparse` before a distorted `sparse`, then anything below: the first model
   gs2mesh can use), and then for the resolutions, gs2mesh's own by default (200 000
-  triangles, 4096 textures). Both are kept in the project and can be changed later (*Photos
+  triangles, 4096 textures, 2 mm volume voxel; 3 mm is faster and softer). Both are kept in the project and can be changed later (*Photos
   (COLMAP)* in the panel, or *Change photos…* in the mesh dialog). With photos, gs2mesh takes
   the geometry from stereo between them (FoundationStereo), the faces' relief (MoGe-2) and the
   albedo from them; without, everything comes from the splats, the albedo baked from renders of
