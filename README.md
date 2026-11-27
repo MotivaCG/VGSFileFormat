@@ -158,6 +158,19 @@ copy that ships inside Visual Studio does the job.
 signing key - and builds `decoder/wasm/` instead of the static library. See
 [decoder/wasm/README.md](decoder/wasm/README.md) for the JavaScript side.
 
+### Presets
+
+`CMakePresets.json` holds the two builds: `win64` (Visual Studio 2022, `build_win64`) and
+`wasm` (Emscripten and Ninja, `build_wasm`, which needs `EMSDK`). Their build presets
+build Release and install. What is particular to one machine - where emsdk, Ninja, Qt or
+the Unreal engines are, which engines to package - goes in `CMakeUserPresets.json`, which
+is not committed, as presets inheriting those two:
+
+```sh
+cmake --preset win64 && cmake --build --preset win64
+cmake --preset wasm-local && cmake --build --preset wasm-local
+```
+
 ### Options
 
 | option | default | |
@@ -166,8 +179,12 @@ signing key - and builds `decoder/wasm/` instead of the static library. See
 | `VGS_BUILD_TESTS` | `ON` | the test programs, run with `ctest` |
 | `VGS_BUILD_WASM` | `OFF` | build the WebAssembly decoder instead of the libraries |
 | `VGS_BUILD_SHARED` | `OFF` | build DLLs (`.so`) exporting the C interface, instead of static libraries |
-| `VGS_BUILD_EDITOR` | `OFF` | build the desktop editor in `editor/`; requires Qt 6.5+ |
-| `VGS_BUILD_VIEWER` | `OFF` | build the desktop player in `viewer/`; requires Qt 6.5+ |
+| `VGS_BUILD_PLUGINS` | `ON` | the bridge, the Blender add-on, the Houdini plugin (when Houdini is found) and the Unreal plugins assembled as source |
+| `VGS_UNREAL_ENGINES` | empty | engines to build precompiled Unreal packages for, `;`-separated (`5.6;5.7;5.8;5.9`), from `VGS_UNREAL_ENGINE_ROOT` (`E:/UE_INSTALL`); rebuilt only when the plugins change |
+| `VGS_BUILD_EDITOR` | `OFF` | VGS Editor (`editor/`); requires Qt 6.5+ on `CMAKE_PREFIX_PATH` |
+| `VGS_BUILD_PGS_EDITOR` | `OFF` | PGS Editor (`pgseditor/`); requires Qt 6.5+ and the gs2mesh submodule |
+| `VGS_BUILD_VIEWER` | `OFF` | VGS Viewer (`viewer/`); requires Qt 6.5+ |
+| `VGS_BUILD_INSTALLERS` | `OFF` | target `installers` (not part of a normal build): deploys each of those built and compiles its Inno Setup 6 installer into `installers/` |
 | `VGS_ENTROPY_EXPERIMENT` | `OFF` | native per-page entropy profiling and search comparison tool |
 | `VGS_CACHE_BEHIND` | per target | decoded chunks kept behind the one being played |
 | `VGS_CACHE_AHEAD` | per target | decoded chunks kept ahead of it |

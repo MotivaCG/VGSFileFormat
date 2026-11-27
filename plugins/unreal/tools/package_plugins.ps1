@@ -10,7 +10,10 @@
 #   .\package_plugins.ps1 -Engines 5.8,5.9        some of them
 #   .\package_plugins.ps1 -Plugins PGS -SkipCheck
 #
-# Packages go to <build>\plugins\unreal\Release\packages\UE<engine>\. Building happens in a
+# CMake runs it when VGS_UNREAL_ENGINES lists engines (plugins/unreal/CMakeLists.txt), with
+# -SkipAssemble because it has assembled the plugins itself, and -Config for its configuration.
+#
+# Packages go to <build>\plugins\unreal\<config>\packages\UE<engine>\. Building happens in a
 # short folder (-WorkDir) because Unreal's intermediate paths pass Windows' 260 characters
 # under a long one. Run it from any shell; RunUAT finds Visual Studio itself.
 
@@ -20,6 +23,8 @@ param(
     [string]$EngineRoot = "E:\UE_INSTALL",
     [string]$BuildDir = "",
     [string]$WorkDir = "D:\Temp\ubp",
+    [string]$Config = "Release",
+    [switch]$SkipAssemble,
     [switch]$SkipCheck
 )
 
@@ -30,7 +35,7 @@ $Plugins = @($Plugins | ForEach-Object { $_ -split "," } | Where-Object { $_ })
 foreach ($p in $Plugins) { if ($p -notin @("VGS", "PGS")) { throw "Unknown plugin ${p}: VGS or PGS." } }
 $repo = (Resolve-Path (Join-Path $PSScriptRoot "..\..\..")).Path
 if (-not $BuildDir) { $BuildDir = Join-Path $repo "build_win64" }
-$stage = Join-Path $BuildDir "plugins\unreal\Release"
+$stage = Join-Path $BuildDir "plugins\unreal\$Config"
 $out = Join-Path $stage "packages"
 
 # Engines: UE_<major>.<minor> folders with RunUAT, 5.6 and later (the plugins' floor).
@@ -41,10 +46,12 @@ $available = Get-ChildItem $EngineRoot -Directory -Filter "UE_5.*" |
 if ($Engines.Count -eq 0) { $Engines = $available }
 foreach ($e in $Engines) { if ($available -notcontains $e) { throw "No UE $e with RunUAT under $EngineRoot." } }
 
-foreach ($name in $Plugins) {
-    Write-Host "Assembling $name"
-    & cmake --build $BuildDir --config Release --target "$($name.ToLower())_unreal_plugin"
-    if ($LASTEXITCODE -ne 0) { throw "Assembling $name failed." }
+if (-not $SkipAssemble) {
+    foreach ($name in $Plugins) {
+        Write-Host "Assembling $name"
+        & cmake --build $BuildDir --config $Config --target "$($name.ToLower())_unreal_plugin"
+        if ($LASTEXITCODE -ne 0) { throw "Assembling $name failed." }
+    }
 }
 
 # A class each plugin must register once loaded: its runtime actor, and for PGS its importer.

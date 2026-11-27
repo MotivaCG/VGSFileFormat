@@ -74,7 +74,7 @@ add_library(pgs_support STATIC ${PGS_SHARED_SOURCES}
     pgsply.cpp pgscapture.cpp colmapfinder.cpp gs2meshrunner.cpp meshio.cpp meshtangents.cpp meshsculpt.cpp pgsexport.cpp pgsproject.cpp pgsautomation.cpp pgsqueue.cpp
     ${VGS_EDITOR_DIR}/viewport.cpp ${VGS_EDITOR_DIR}/viewcube.cpp)
 target_include_directories(pgs_support PUBLIC . ${VGS_EDITOR_DIR} ${VGS_EDITOR_DIR}/dependencies/mint ${VGS_EDITOR_DIR}/dependencies/eigen
-    ${GS2MESH_SOURCE}/include PRIVATE ${GS2MESH_SOURCE}/dependencies/win64/mikktspace)
+    ${GS2MESH_SOURCE}/include PRIVATE ${GS2MESH_SOURCE}/dependencies/win64/mikktspace ${VGS_ROOT}/core/src)
 target_compile_definitions(pgs_support PUBLIC PGS_GS2MESH_DIR="${GS2MESH_RUNTIME}" PGS_STEREO_MODEL="${PGS_STEREO_MODEL}" PGS_MOGE_MODEL="${PGS_MOGE_MODEL}")
 find_package(OpenMP QUIET)
 if(OpenMP_CXX_FOUND)

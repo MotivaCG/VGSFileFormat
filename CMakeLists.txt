@@ -31,8 +31,11 @@ option(VGS_BUILD_TESTS "Build the test programs" ON)
 option(VGS_BUILD_WASM "Build the WebAssembly decoder instead of the native libraries" OFF)
 option(VGS_BUILD_SHARED "Build the libraries as DLLs exporting the C interface only" OFF)
 option(VGS_BUILD_PLUGINS "Build the host integrations in plugins/: the Blender add-on and the Houdini plugin" ON)
-option(VGS_BUILD_EDITOR "Build the Qt desktop editor in editor/ (requires Qt 6.5+)" OFF)
-option(VGS_BUILD_VIEWER "Build the Qt desktop viewer in viewer/ (requires Qt 6.5+)" OFF)
+# The Qt applications need Qt 6.5+ where find_package finds it (CMAKE_PREFIX_PATH).
+option(VGS_BUILD_EDITOR "Build VGS Editor (editor/, Qt 6.5+)" OFF)
+option(VGS_BUILD_PGS_EDITOR "Build PGS Editor (pgseditor/, Qt 6.5+ and the gs2mesh submodule)" OFF)
+option(VGS_BUILD_VIEWER "Build VGS Viewer (viewer/, Qt 6.5+)" OFF)
+option(VGS_BUILD_INSTALLERS "Add target installers: deploy each Qt application built and compile its Inno Setup installer into installers/" OFF)
 
 # What the decoder keeps decoded while playing, as a starting point. Empty means the
 # built-in default for the target, which differs between a native build and a browser;
@@ -167,11 +170,22 @@ if(VGS_BUILD_EDITOR AND NOT VGS_BUILD_WASM)
   endif()
 endif()
 
+if(VGS_BUILD_PGS_EDITOR AND NOT VGS_BUILD_WASM)
+  add_subdirectory(pgseditor)
+  if(PGS_BUILD_TESTS)
+    enable_testing()
+  endif()
+endif()
+
 if(VGS_BUILD_VIEWER AND NOT VGS_BUILD_WASM)
   add_subdirectory(viewer)
   if(VIEWER_BUILD_TESTS)
     enable_testing()
   endif()
+endif()
+
+if(VGS_BUILD_INSTALLERS AND NOT VGS_BUILD_WASM)
+  include(cmake/VGSInstallers.cmake)
 endif()
 
 if(VGS_BUILD_TESTS AND NOT VGS_BUILD_WASM)

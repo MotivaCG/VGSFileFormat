@@ -103,3 +103,55 @@ add_custom_target(pgs_unreal_plugin ALL
 add_dependencies(pgs_unreal_plugin vgsbridge)
 
 install(FILES ${static_zip} DESTINATION unreal COMPONENT unreal)
+
+# ---- precompiled packages, one per engine ----------------------------------------------
+#
+#   -DVGS_UNREAL_ENGINES="5.6;5.7;5.8;5.9"
+#
+# builds both plugins with each engine's RunUAT (tools/package_plugins.ps1), checks that
+# each package loads, and leaves the zips in
+#   <build>/plugins/unreal/<config>/packages/UE<engine>/<plugin>-unreal-<version>-UE<engine>-Win64.zip
+# Empty (the default) skips it: the assembled plugins above are source that any engine
+# compiles when a project opens them. The packages are only rebuilt when the plugins'
+# sources or the bridge change, one engine after another, since two RunUAT at once refuse
+# to run.
+
+set(VGS_UNREAL_ENGINES "" CACHE STRING
+    "Unreal Engine versions to build precompiled plugin packages for, separated by ';' (e.g. 5.6;5.7); empty for none")
+set(VGS_UNREAL_ENGINE_ROOT "E:/UE_INSTALL" CACHE PATH
+    "Folder holding the engines as UE_<major>.<minor>")
+option(VGS_UNREAL_CHECK_PACKAGES "Open each package in a blank project to check it loads without rebuilding" ON)
+
+if(VGS_UNREAL_ENGINES)
+  set(package_zips)
+  foreach(engine IN LISTS VGS_UNREAL_ENGINES)
+    if(NOT EXISTS "${VGS_UNREAL_ENGINE_ROOT}/UE_${engine}/Engine/Build/BatchFiles/RunUAT.bat")
+      message(FATAL_ERROR "VGS_UNREAL_ENGINES: no UE ${engine} with RunUAT under ${VGS_UNREAL_ENGINE_ROOT}")
+    endif()
+    list(APPEND package_zips
+         ${out}/packages/UE${engine}/vgs-unreal-${plugin_version}-UE${engine}-Win64.zip
+         ${out}/packages/UE${engine}/pgs-unreal-${static_version}-UE${engine}-Win64.zip)
+  endforeach()
+  string(REPLACE ";" "," engine_arg "${VGS_UNREAL_ENGINES}")
+  set(check_arg)
+  if(NOT VGS_UNREAL_CHECK_PACKAGES)
+    set(check_arg -SkipCheck)
+  endif()
+  add_custom_command(OUTPUT ${package_zips}
+      COMMAND powershell -NoProfile -ExecutionPolicy Bypass
+              -File ${CMAKE_CURRENT_SOURCE_DIR}/tools/package_plugins.ps1
+              -Engines ${engine_arg} -EngineRoot ${VGS_UNREAL_ENGINE_ROOT}
+              -BuildDir ${CMAKE_BINARY_DIR} -Config $<CONFIG> -SkipAssemble ${check_arg}
+      DEPENDS ${plugin_dir}/VGS.uplugin ${plugin_sources} ${static_dir}/PGS.uplugin ${static_sources}
+              $<TARGET_FILE:vgsbridge> ${bridge_header}
+              ${CMAKE_CURRENT_SOURCE_DIR}/tools/package_plugins.ps1 ${CMAKE_CURRENT_SOURCE_DIR}/tools/assemble_pgs.cmake
+      COMMENT "Packaging the Unreal plugins for UE ${engine_arg}"
+      VERBATIM)
+  add_custom_target(unreal_packages ALL DEPENDS ${package_zips})
+  add_dependencies(unreal_packages vgs_unreal_plugin pgs_unreal_plugin)
+  foreach(engine IN LISTS VGS_UNREAL_ENGINES)
+    install(FILES ${out}/packages/UE${engine}/vgs-unreal-${plugin_version}-UE${engine}-Win64.zip
+                  ${out}/packages/UE${engine}/pgs-unreal-${static_version}-UE${engine}-Win64.zip
+            DESTINATION unreal/UE${engine} COMPONENT unreal)
+  endforeach()
+endif()

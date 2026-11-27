@@ -1,0 +1,60 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": { "major": 3, "minor": 25, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "win64",
+      "displayName": "Win64 (Visual Studio 2022)",
+      "description": "Native libraries, tools, tests and plugins in build_win64, installed into build_win64/INSTALL.",
+      "generator": "Visual Studio 17 2022",
+      "architecture": { "value": "x64", "strategy": "set" },
+      "binaryDir": "${sourceDir}/build_win64",
+      "cacheVariables": {
+        "VGS_BUILD_WASM": "OFF",
+        "VGS_BUILD_TOOLS": "ON",
+        "VGS_BUILD_TESTS": "ON",
+        "VGS_BUILD_PLUGINS": "ON"
+      }
+    },
+    {
+      "name": "wasm",
+      "displayName": "WebAssembly (Emscripten)",
+      "description": "The web decoder in build_wasm, installed into build_wasm/INSTALL/decoder/web. Needs EMSDK naming an emsdk checkout and Ninja on PATH; CMakeUserPresets.json can set both for one machine.",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build_wasm",
+      "toolchainFile": "$env{EMSDK}/upstream/emscripten/cmake/Modules/Platform/Emscripten.cmake",
+      "environment": {
+        "EM_CONFIG": "$env{EMSDK}/.emscripten",
+        "PATH": "$env{EMSDK}/upstream/emscripten;$penv{PATH}"
+      },
+      "cacheVariables": {
+        "VGS_BUILD_WASM": "ON",
+        "CMAKE_BUILD_TYPE": "Release",
+        "VGS_WASM_DEBUG_INFO": "OFF"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "win64",
+      "displayName": "Win64 Release, installed",
+      "configurePreset": "win64",
+      "configuration": "Release",
+      "targets": [ "INSTALL" ]
+    },
+    {
+      "name": "wasm",
+      "displayName": "WebAssembly Release, installed",
+      "configurePreset": "wasm",
+      "targets": [ "install" ]
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "win64",
+      "configurePreset": "win64",
+      "configuration": "Release",
+      "output": { "outputOnFailure": true }
+    }
+  ]
+}
