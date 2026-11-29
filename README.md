@@ -184,7 +184,7 @@ cmake --preset wasm-local && cmake --build --preset wasm-local
 | `VGS_BUILD_EDITOR` | `OFF` | VGS Editor (`editor/`); requires Qt 6.5+ on `CMAKE_PREFIX_PATH` |
 | `VGS_BUILD_PGS_EDITOR` | `OFF` | PGS Editor (`pgseditor/`); requires Qt 6.5+ and the gs2mesh submodule |
 | `VGS_BUILD_VIEWER` | `OFF` | VGS Viewer (`viewer/`); requires Qt 6.5+ |
-| `VGS_BUILD_INSTALLERS` | `OFF` | target `installers` (not part of a normal build): deploys each of those built and compiles its Inno Setup 6 installer into `installers/` |
+| `VGS_BUILD_INSTALLERS` | `OFF` | target `installers` (not part of a normal build): deploys each of those built and compiles its Inno Setup 6 installer into `installers/`; with the plugins, also `VGSPlugins_installer`, one installer for the 3ds Max, Houdini and Unreal plugins (`plugins/README.md`) |
 | `VGS_ENTROPY_EXPERIMENT` | `OFF` | native per-page entropy profiling and search comparison tool |
 | `VGS_CACHE_BEHIND` | per target | decoded chunks kept behind the one being played |
 | `VGS_CACHE_AHEAD` | per target | decoded chunks kept ahead of it |

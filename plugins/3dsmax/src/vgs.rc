@@ -1,0 +1,93 @@
+// Rollouts and strings of the VGS Capture object. The controls use 3ds Max's custom
+// control classes (CustButton, CustEdit, SpinnerControl), which Max registers at startup.
+#include "resource.h"
+#include <winres.h>
+
+LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+
+IDR_LOGO RCDATA "logo.png"
+
+IDD_CAPTURE DIALOGEX 0, 0, 108, 92
+STYLE DS_SETFONT | WS_CHILD | WS_VISIBLE
+FONT 8, "MS Sans Serif", 0, 0, 0x0
+BEGIN
+    CONTROL         "Open Capture...",IDC_FILE_BUTTON,"CustButton",WS_TABSTOP,4,4,100,12
+    PUSHBUTTON      "Reload",IDC_RELOAD,4,18,49,12
+    PUSHBUTTON      "Fit Scene",IDC_FIT_SCENE,55,18,49,12
+    RTEXT           "Phase:",IDC_STATIC,4,38,40,8
+    CONTROL         "",IDC_PHASE_EDIT,"CustEdit",WS_TABSTOP,47,37,44,10
+    CONTROL         "",IDC_PHASE_SPIN,"SpinnerControl",0x0,92,37,7,10
+    RTEXT           "Start Frame:",IDC_STATIC,4,51,40,8
+    CONTROL         "",IDC_START_EDIT,"CustEdit",WS_TABSTOP,47,50,44,10
+    CONTROL         "",IDC_START_SPIN,"SpinnerControl",0x0,92,50,7,10
+    RTEXT           "Speed:",IDC_STATIC,4,64,40,8
+    CONTROL         "",IDC_SPEED_EDIT,"CustEdit",WS_TABSTOP,47,63,44,10
+    CONTROL         "",IDC_SPEED_SPIN,"SpinnerControl",0x0,92,63,7,10
+    RTEXT           "Loop:",IDC_STATIC,4,78,40,8
+    COMBOBOX        IDC_LOOP_COMBO,47,76,57,60,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+END
+
+IDD_VIEWPORT DIALOGEX 0, 0, 108, 75
+STYLE DS_SETFONT | WS_CHILD | WS_VISIBLE
+FONT 8, "MS Sans Serif", 0, 0, 0x0
+BEGIN
+    RTEXT           "Rendering:",IDC_STATIC,4,7,40,8
+    COMBOBOX        IDC_VIEWPORT_MODE_COMBO,47,5,57,60,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    RTEXT           "Density:",IDC_STATIC,4,21,40,8
+    CONTROL         "",IDC_DENSITY_EDIT,"CustEdit",WS_TABSTOP,47,20,44,10
+    CONTROL         "",IDC_DENSITY_SPIN,"SpinnerControl",0x0,92,20,7,10
+    RTEXT           "Splat Scale:",IDC_STATIC,4,34,40,8
+    CONTROL         "",IDC_SPLAT_SCALE_EDIT,"CustEdit",WS_TABSTOP,47,33,44,10
+    CONTROL         "",IDC_SPLAT_SCALE_SPIN,"SpinnerControl",0x0,92,33,7,10
+    CONTROL         "Harmonics",IDC_SH_CHECK,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,8,48,96,10
+    CONTROL         "Off While Playing",IDC_SH_PLAYING_CHECK,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,16,60,88,10
+END
+
+IDD_INFO DIALOGEX 0, 0, 108, 136
+STYLE DS_SETFONT | WS_CHILD | WS_VISIBLE
+FONT 8, "MS Sans Serif", 0, 0, 0x0
+BEGIN
+    CONTROL         "",IDC_LOGO,"Static",SS_OWNERDRAW,4,4,100,40
+    LTEXT           "",IDC_INFO,4,48,100,84
+END
+
+STRINGTABLE
+BEGIN
+    IDS_LIBDESCRIPTION "VGS 4D Gaussian Splatting Player"
+    IDS_CATEGORY "VGS"
+    IDS_CLASS_NAME "VGS Capture"
+    IDS_NO_CAPTURE "No capture loaded"
+    IDS_IMPORT_CLASS "VGS Capture Import"
+    IDS_IMPORT_LONG "VGS Capture"
+    IDS_IMPORT_SHORT "VGS"
+
+    IDS_CAPTURE_ROLLOUT "Capture"
+    IDS_VIEWPORT_ROLLOUT "Viewport"
+    IDS_INFO_ROLLOUT "VGS Info"
+
+    // Loop and Viewport Rendering are scripted by name (CaptureParams.cpp); their
+    // parameter-block names end in "Index" so that MAXScript does not match them first.
+    IDS_FILE "Capture File"
+    IDS_PHASE "Phase"
+    IDS_START "Start Frame"
+    IDS_SPEED "Speed"
+    IDS_LOOP "Loop Index"
+    IDS_VIEWPORT_MODE "Viewport Rendering Index"
+    IDS_DENSITY "Viewport Density"
+    IDS_SPLAT_SCALE "Splat Scale"
+    IDS_SH "Harmonics"
+    IDS_SH_PLAYING "Harmonics Off While Playing"
+
+    IDS_OPEN_CAPTION "Open VGS Capture"
+    IDS_FILE_TYPES "VGS Captures (*.vgs;*.pgs)|*.vgs;*.pgs|All Files (*.*)|*.*|"
+
+    IDS_LOOP_CAPTURE "From Capture"
+    IDS_LOOP_NONE "No Loop"
+    IDS_LOOP_LOOP "Loop"
+    IDS_LOOP_PINGPONG "Ping-Pong"
+
+    IDS_VIEWPORT_PLUGIN "Plugin"
+    IDS_VIEWPORT_NATIVE "Native"
+    IDS_VIEWPORT_SPARSE "Sparse"
+    IDS_VIEWPORT_BOX "Box"
+END

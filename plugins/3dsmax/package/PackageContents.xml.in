@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ApplicationPackage SchemaVersion="1.0" AutodeskProduct="3ds Max" ProductType="Application"
+    Name="VGS 4D Gaussian Splatting Player" Description="Plays VGS volumetric captures in 3ds Max"
+    AppVersion="@VGS_3DSMAX_VERSION@" FriendlyVersion="@VGS_3DSMAX_VERSION@"
+    Author="Victor M. Feliz" ProductCode="{6E1F3B52-9C4A-4E0B-8F6D-2A7C5D1E9B30}"
+    UpgradeCode="{0B8D2C61-4F7E-4A93-B5C2-7E1A9D3F6C48}">
+  <CompanyDetails Name="Victor M. Feliz" />
+  <!-- 3ds Max sorts components by Description: "plugins parts" are modules it loads. -->
+  <RuntimeRequirements OS="Win64" Platform="3ds Max" SeriesMin="@max_year@" SeriesMax="@max_year@" />
+  <Components Description="plugins parts">
+    <RuntimeRequirements OS="Win64" Platform="3ds Max" SeriesMin="@max_year@" SeriesMax="@max_year@" />
+    <ComponentEntry ModuleName="./Contents/vgs.dlo" />
+  </Components>
+</ApplicationPackage>

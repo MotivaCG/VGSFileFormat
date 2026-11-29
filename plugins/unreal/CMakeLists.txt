@@ -149,6 +149,8 @@ if(VGS_UNREAL_ENGINES)
       VERBATIM)
   add_custom_target(unreal_packages ALL DEPENDS ${package_zips})
   add_dependencies(unreal_packages vgs_unreal_plugin pgs_unreal_plugin)
+  # For the plugins installer (cmake/VGSInstallers.cmake): where the packages are.
+  set_target_properties(unreal_packages PROPERTIES VGS_PACKAGE_DIR "${out}/packages")
   foreach(engine IN LISTS VGS_UNREAL_ENGINES)
     install(FILES ${out}/packages/UE${engine}/vgs-unreal-${plugin_version}-UE${engine}-Win64.zip
                   ${out}/packages/UE${engine}/pgs-unreal-${static_version}-UE${engine}-Win64.zip

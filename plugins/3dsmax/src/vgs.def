@@ -1,0 +1,9 @@
+LIBRARY vgs.dlo
+EXPORTS
+	LibDescription
+	LibNumberClasses
+	LibClassDesc
+	LibVersion
+	LibInitialize
+	LibShutdown
+	CanAutoDefer

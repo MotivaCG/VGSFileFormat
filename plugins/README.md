@@ -18,6 +18,15 @@ unreal/         the Unreal Engine 5.9 plugin: plays captures through Epic's Gaus
                 renderer, loading the same bridge; CMake assembles it, Unreal builds it
   VGS/                    the plugin's sources
   README.md               how it works, building and installing, tests, what is left
+3dsmax/         the 3ds Max 2027 plugin: a VGS Capture object drawn by its own Nitrous
+                splat renderer, rendered as Max's native splats; same player inside
+  src/                    the C++ (3ds Max SDK)
+  package/                the Autodesk application package around it
+  probe/, tests/          convention probes, benchmarks, batch and viewport tests
+  README.md               using it, how it was tested, known behaviour, what is left
+installer/      one Windows installer for the 3ds Max, Houdini and Unreal plugins
+  VGSPlugins_InnoSetup.iss   the Inno Setup 6 script: finds the applications, one component each
+  stage_plugins.cmake        gathers the built plugins into the folder it packs
 ```
 
 Built with everything else (`VGS_BUILD_PLUGINS`, on by default, native builds only):
@@ -45,6 +54,27 @@ Its result is `build_win64/plugins/houdini/Release/vgs-houdini-<version>-h<houdi
 unzipped into the user's Houdini `packages` folder; `cmake --install` copies it to
 `INSTALL/houdini` (`--component houdini`). `houdini/README.md` says more.
 
+The 3ds Max plugin is built when CMake finds a 3ds Max SDK - `VGS_3DSMAX_SDK`, or the newest
+`3ds Max <year> SDK` installed - and skipped otherwise. Its result is
+`build_win64/plugins/3dsmax/Release/VGS/`, an application package copied into an
+`ApplicationPlugins` folder, and the same as `vgs-3dsmax-<version>-max<year>.zip`
+(`--component 3dsmax`). `3dsmax/README.md` says more.
+
+With `VGS_BUILD_INSTALLERS`, target `VGSPlugins_installer` (also part of `installers`)
+gathers the 3ds Max, Houdini and Unreal plugins built here into one installer,
+`installers/VGSPluginsInstaller_v<version>.exe`. It looks each application up in the
+registry (3ds Max under `HKLM\SOFTWARE\Autodesk\3dsMax\<year - 1998>.0`, Houdini under
+`HKLM\SOFTWARE\Side Effects Software\Houdini`, each Unreal Engine under
+`HKLM\SOFTWARE\EpicGames\Unreal Engine\<version>`), offers a component only for what it
+finds, showing where it goes, and installs what is ticked: 3ds Max into this user's
+`ApplicationPlugins`, Houdini into this user's `houdini<version>\packages`, Unreal's VGS and
+PGS into each engine's `Engine\Plugins\Marketplace`, precompiled for it (one per engine in
+`VGS_UNREAL_ENGINES`). Each plugin is replaced whole on an update and removed by the
+uninstaller. It runs as administrator, as engines usually live under Program Files;
+`/CURRENTUSER` installs without, where this user can write. Tested 2026-11-28: it found
+3ds Max 2027, Houdini 22.0 and UE 5.6-5.8, and installed and uninstalled the 3ds Max plugin
+silently (`/VERYSILENT /COMPONENTS="max"`).
+
 ## Two licences, one line between them
 
 Both plugins are supplied free of charge, including for commercial use, with
@@ -71,7 +101,8 @@ the signing key like the other decoder builds.
 The Houdini plugin is proprietary under [its own free-use licence](houdini/LICENSE.md).
 It compiles the same player (`vgsbridge.cpp`, with `VGSBRIDGE_STATIC`) into its
 DSO and includes the native components' licence as `vgs/DECODER-LICENSE.md` in
-the package, so `keyleak_houdini` checks that too.
+the package, so `keyleak_houdini` checks that too. The 3ds Max plugin is the same case
+under [its own licence](3dsmax/LICENSE.md), checked by `keyleak_3dsmax`.
 
 ## How playback works
 

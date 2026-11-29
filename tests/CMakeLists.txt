@@ -126,6 +126,11 @@ if(TARGET vgs_houdini)
   add_test(NAME keyleak_houdini
            COMMAND vgs_keyleak --absent $<TARGET_FILE:vgs_houdini>)
 endif()
+# And the 3ds Max plugin, built when a 3ds Max SDK was found.
+if(TARGET vgs_3dsmax)
+  add_test(NAME keyleak_3dsmax
+           COMMAND vgs_keyleak --absent $<TARGET_FILE:vgs_3dsmax>)
+endif()
 
 # ---- with a capture ---------------------------------------------------------------------
 

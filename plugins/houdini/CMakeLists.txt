@@ -143,6 +143,9 @@ add_custom_target(vgs_houdini_package ALL
     COMMENT "Packaging the Houdini plugin ${VGS_HOUDINI_VERSION} for Houdini ${houdini_version}"
     VERBATIM)
 add_dependencies(vgs_houdini_package vgs_houdini)
+# For the plugins installer (cmake/VGSInstallers.cmake): the package folder and its Houdini.
+set_target_properties(vgs_houdini_package PROPERTIES
+    VGS_PACKAGE_DIR "${stage}" VGS_HOST_VERSION "${houdini_version}")
 
 #   cmake --install build_win64 --config Release --component houdini --prefix D:/ship
 install(FILES ${zip} ${CMAKE_CURRENT_SOURCE_DIR}/INSTALL.txt DESTINATION houdini COMPONENT houdini)

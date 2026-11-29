@@ -7,6 +7,8 @@
 #                 built when a Houdini installation is found
 #   unreal/       the Unreal Engine plugin, assembled with the bridge beside it; Unreal
 #                 itself builds it, inside the project that uses it
+#   3dsmax/       the 3ds Max plugin: a VGS Capture object drawn by its own viewport
+#                 renderer, built when a 3ds Max SDK is found
 #
 # The line between the two is the licence line. The add-on is Python written against
 # Blender's API and is GPL, as everything written against that API is; the library holds
@@ -16,3 +18,4 @@ add_subdirectory(vgsbridge)
 add_subdirectory(blender)
 add_subdirectory(houdini)
 add_subdirectory(unreal)
+add_subdirectory(3dsmax)
