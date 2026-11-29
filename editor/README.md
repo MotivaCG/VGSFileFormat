@@ -290,7 +290,15 @@ rebuilds the 256-entry base-colour table from the new values' quantiles, and sca
 trajectories; the sampled export applies them to each splat. **Apply despill** removes
 green-screen spill: **None**, **Only on export**, or **Always**, which shows it in the viewport too
 (the export's own despill on each decoded frame). Its settings start as THE4DSCANNER's and are
-disabled, labels included, with None. Despill lives only here now: Metadata and processing no
+disabled, labels included, with None. **Remove magenta fringe** (on by default) deals with the
+halo captures trained against green leave at hair and cloth edges: translucent splats whose
+green sits below their red and blue, invisible from the front and piled into a magenta outline
+from the side. Only magenta and violet hues count (full from 270 to 335 degrees, fading out by
+250 and 355): reds, skin and brown hair have blue below green and pinks fade out. Each such splat takes the colour of the clean opaque splats within 3 cm; opaque
+splats are not touched, one among mostly magenta neighbours (a magenta object) is left alone,
+and one with no opaque neighbours goes grey. The native export judges it at three instants
+of each chunk and moves the splat's base colour; the sampled export and the viewport, on
+each frame. Despill lives only here now: Metadata and processing no
 longer has it, and a project, preset or task that despilled there reads with a Color modifier
 named Despill, only on export, with its settings.
 

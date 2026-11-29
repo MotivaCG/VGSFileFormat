@@ -384,9 +384,9 @@ void markDespilled(RenderFrame &out,const CaptureSettings &settings) {
 void CaptureWorker::applyDespill(RenderFrame &out,const CompiledModifiers &modifiers,bool keep) {
 #ifndef VGS_VIEWER
     CaptureSettings settings;settings.despillStrength=modifiers.despillStrength;settings.greenGain=modifiers.greenGain;
-    settings.viewChromaScale=modifiers.viewChroma;settings.recoverSkin=modifiers.recoverSkin;
+    settings.viewChromaScale=modifiers.viewChroma;settings.recoverSkin=modifiers.recoverSkin;settings.removeFringe=modifiers.removeFringe;
     const auto key=QJsonDocument(QJsonObject{{"strength",settings.despillStrength},{"gain",settings.greenGain},
-        {"chroma",settings.viewChromaScale},{"skin",settings.recoverSkin}}).toJson(QJsonDocument::Compact);
+        {"chroma",settings.viewChromaScale},{"skin",settings.recoverSkin},{"fringe",settings.removeFringe}}).toJson(QJsonDocument::Compact);
     if (key!=colourKey_) {clearColours();colourKey_=key;}
     const ColourId id{out.seconds,out.chunkIndex,out.coefficients};
     const auto hit=colours_.find(id);

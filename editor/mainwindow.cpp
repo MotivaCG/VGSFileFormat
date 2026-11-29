@@ -1085,7 +1085,8 @@ void MainWindow::buildUi() {
     colourGreenGain_=colourSpin("colourGreenGain",0,2,0.01,3,QString(),tr("Gain on the green channel before the spill is measured."));
     colourViewChroma_=colourSpin("colourViewChroma",0,1,0.05,4,QString(),tr("How much of the view-dependent color's chroma is kept."));
     colourRecoverSkin_=new QCheckBox(tr("Recover skin color"));colourRecoverSkin_->setObjectName("colourRecoverSkin");colourRecoverSkin_->setToolTip(tr("Recover skin tones from nearby clean skin while protecting neutral clothing."));
-    colourForm->addRow(tr("Apply despill"),colourDespill_);colourForm->addRow(tr("Strength"),colourDespillStrength_);colourForm->addRow(tr("Green gain"),colourGreenGain_);colourForm->addRow(tr("View chroma"),colourViewChroma_);colourForm->addRow(colourRecoverSkin_);
+    colourRemoveFringe_=new QCheckBox(tr("Remove magenta fringe"));colourRemoveFringe_->setObjectName("colourRemoveFringe");colourRemoveFringe_->setToolTip(tr("Recolor the translucent magenta halo at hair and clothing edges from the clean splats around it. Opaque splats and magenta objects are left alone."));
+    colourForm->addRow(tr("Apply despill"),colourDespill_);colourForm->addRow(tr("Strength"),colourDespillStrength_);colourForm->addRow(tr("Green gain"),colourGreenGain_);colourForm->addRow(tr("View chroma"),colourViewChroma_);colourForm->addRow(colourRecoverSkin_);colourForm->addRow(colourRemoveFringe_);
     colourNote_=new QLabel;colourNote_->setWordWrap(true);colourForm->addRow(colourNote_);side->addWidget(colourProperties_);
     for (auto *spin:{colourExposure_,colourTemperature_,colourTint_}) SpinScrubber::attachFormLabel(spin,0.01);
     SpinScrubber::attachFormLabel(colourSaturation_,0.5);
@@ -1094,10 +1095,11 @@ void MainWindow::buildUi() {
         auto *m=project_.modifier();if (syncing_ || !m || m->type!=ModifierType::Colour) return;
         m->colourOpacity=colourOpacity_->value();m->colourExposure=colourExposure_->value();m->colourTemperature=colourTemperature_->value();m->colourTint=colourTint_->value();m->colourSaturation=colourSaturation_->value()/100;
         m->colourDespill=colourDespill_->currentData().toInt();m->colourDespillStrength=colourDespillStrength_->value();m->colourGreenGain=colourGreenGain_->value();
-        m->colourViewChroma=colourViewChroma_->value();m->colourRecoverSkin=colourRecoverSkin_->isChecked();syncUi();dirty();
+        m->colourViewChroma=colourViewChroma_->value();m->colourRecoverSkin=colourRecoverSkin_->isChecked();m->colourRemoveFringe=colourRemoveFringe_->isChecked();syncUi();dirty();
     };
     for (auto *spin:{colourOpacity_,colourExposure_,colourTemperature_,colourTint_,colourSaturation_,colourDespillStrength_,colourGreenGain_,colourViewChroma_}) connect(spin,&QDoubleSpinBox::valueChanged,this,[colourChanged](double) {colourChanged();});
     connect(colourRecoverSkin_,&QCheckBox::toggled,this,[colourChanged](bool) {colourChanged();});
+    connect(colourRemoveFringe_,&QCheckBox::toggled,this,[colourChanged](bool) {colourChanged();});
     connect(colourDespill_,&QComboBox::activated,this,[colourChanged](int) {colourChanged();});
     // Erase: pick splats with a brush or a lasso; they are removed, chunk by chunk.
     eraseProperties_=new QGroupBox(tr("Eraser"));eraseProperties_->setObjectName("eraseModifierProperties");auto *eraseForm=new QFormLayout(eraseProperties_);
@@ -1604,10 +1606,10 @@ void MainWindow::syncUi() {
         colourProperties_->setTitle(tr("Color: %1").arg(selected->name));colourOpacity_->setValue(selected->colourOpacity);colourExposure_->setValue(selected->colourExposure);colourTemperature_->setValue(selected->colourTemperature);
         colourTint_->setValue(selected->colourTint);colourSaturation_->setValue(selected->colourSaturation*100);colourDespill_->setCurrentIndex(colourDespill_->findData(selected->colourDespill));
         colourDespillStrength_->setValue(selected->colourDespillStrength);colourGreenGain_->setValue(selected->colourGreenGain);colourViewChroma_->setValue(selected->colourViewChroma);
-        colourRecoverSkin_->setChecked(selected->colourRecoverSkin);
+        colourRecoverSkin_->setChecked(selected->colourRecoverSkin);colourRemoveFringe_->setChecked(selected->colourRemoveFringe);
         // None turns the despill settings off, their labels with them.
         auto *colourForm=static_cast<QFormLayout *>(colourProperties_->layout());const bool despills=selected->colourDespill!=Modifier::DespillNone;
-        for (QWidget *field:std::initializer_list<QWidget *>{colourDespillStrength_,colourGreenGain_,colourViewChroma_,colourRecoverSkin_}) {
+        for (QWidget *field:std::initializer_list<QWidget *>{colourDespillStrength_,colourGreenGain_,colourViewChroma_,colourRecoverSkin_,colourRemoveFringe_}) {
             field->setEnabled(despills);if (auto *label=colourForm->labelForField(field)) label->setEnabled(despills);}
         colourNote_->setText(selected->colourDespill==Modifier::DespillOnExport ? tr("Opacity, exposure, white balance and saturation show in the viewport; despill only in exports.")
                                                                                  : tr("Everything here shows in the viewport as it will be exported."));

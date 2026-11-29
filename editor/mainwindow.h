@@ -278,7 +278,7 @@ private:
     QGroupBox *colourProperties_;
     QDoubleSpinBox *colourOpacity_, *colourExposure_, *colourTemperature_, *colourTint_, *colourSaturation_, *colourDespillStrength_, *colourGreenGain_, *colourViewChroma_;
     QComboBox *colourDespill_;
-    QCheckBox *colourRecoverSkin_;
+    QCheckBox *colourRecoverSkin_, *colourRemoveFringe_;
     QLabel *colourNote_;
     // Erase: the tools that pick splats, and the chunk on screen (picks are per source chunk).
     QGroupBox *eraseProperties_;

@@ -1465,6 +1465,51 @@ bool MintFile::despill(const MintDespillOptions& options, const MintProgressFn& 
                 offset += int(group->splats);
             }
         }
+
+        if (options.removeMagentaFringe && strength > 0.0f) {
+            // A splat's base is one value for the chunk; the fringe is judged on the colours
+            // as corrected so far, at three instants, and each splat takes the mean of the
+            // corrections at the instants it is alive.
+            QVector<float> sum, alive;
+            for (int k = 0; k < 3; ++k) {
+                MintFrame corrected;
+                if (!decode(chunk.start + chunk.duration * (2 * k + 1) / 6.0, &corrected, false, error)) return false;
+                QVector<float> delta;
+                const auto reportFringe = [&](int, const QString& stage) {
+                    return !progress || progress(100*ci/std::max(1,totalSteps), stage);
+                };
+                if (!mintFringeRecovery(corrected, &delta, reportFringe)) {
+                    if (error) *error = QObject::tr("Canceled");
+                    return false;
+                }
+                if (sum.isEmpty()) {
+                    sum.fill(0.0f, delta.size());
+                    alive.fill(0.0f, int(corrected.count));
+                }
+                for (int i = 0; i < int(corrected.count) && i < alive.size(); ++i) {
+                    if (!corrected.active[i]) continue;
+                    alive[i] += 1.0f;
+                    for (int c = 0; c < 3; ++c) sum[i*3+c] += delta[i*3+c];
+                }
+            }
+            int offset = 0;
+            for (const MintBlock* group : groups) {
+                auto* indices = reinterpret_cast<quint8*>(mutableRaw(group->array("sh0_base_indices").absolute));
+                for (quint64 i = 0; i < group->splats; ++i) {
+                    const int at = offset + int(i);
+                    if (at >= alive.size() || alive[at] == 0.0f) continue;
+                    for (int c = 0; c < 3; ++c) {
+                        const float shift = strength*sum[at*3+c]/alive[at];
+                        if (shift != 0.0f) indices[i*3+c] = quint8(nearestIndex(lut[indices[i*3+c]]+shift/c0));
+                    }
+                    if (strength >= 1.0f) {
+                        const float cap = .5f*(lut[indices[i*3]]+lut[indices[i*3+2]]);
+                        indices[i*3+1] = quint8(floorIndex(std::min(lut[indices[i*3+1]],cap)));
+                    }
+                }
+                offset += int(group->splats);
+            }
+        }
         m_modified = true;
     }
 

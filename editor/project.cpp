@@ -272,6 +272,7 @@ bool Project::fromJson(const QJsonObject &root,const QString &baseDirectory,Proj
                 if (c.contains("greenGain")) m.colourGreenGain=number(c,"greenGain",0,2);
                 if (c.contains("viewChroma")) m.colourViewChroma=number(c,"viewChroma",0,1);
                 if (c.contains("recoverSkin")) {valid &= c["recoverSkin"].isBool();m.colourRecoverSkin=c["recoverSkin"].toBool();}
+                if (c.contains("removeFringe")) {valid &= c["removeFringe"].isBool();m.colourRemoveFringe=c["removeFringe"].toBool();}
             } else if (item["type"]=="audio") {
                 m.type=ModifierType::Audio;const auto a=item["audio"].toObject();m.audioOffset=number(a,"offset",-36000,36000);
                 if (a.contains("volume")) m.audioVolume=number(a,"volume",0,1);
@@ -321,7 +322,7 @@ bool Project::fromJson(const QJsonObject &root,const QString &baseDirectory,Proj
     // task that despilled keeps doing so, with the same settings, as a modifier at the end.
     if (p.captureSettings.despill) {
         Modifier despill;despill.id=newId();despill.name=QStringLiteral("Despill");despill.type=ModifierType::Colour;despill.colourDespill=Modifier::DespillOnExport;
-        const auto &s=p.captureSettings;despill.colourDespillStrength=s.despillStrength;despill.colourGreenGain=s.greenGain;despill.colourViewChroma=s.viewChromaScale;despill.colourRecoverSkin=s.recoverSkin;
+        const auto &s=p.captureSettings;despill.colourDespillStrength=s.despillStrength;despill.colourGreenGain=s.greenGain;despill.colourViewChroma=s.viewChromaScale;despill.colourRecoverSkin=s.recoverSkin;despill.colourRemoveFringe=s.removeFringe;
         p.modifiers.append(despill);p.captureSettings.despill=false;
     }
     // The playhead can be on a Loop morph's frames, after End.

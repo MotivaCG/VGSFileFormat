@@ -135,6 +135,10 @@ struct MintDespillOptions
     // Optional material-specific recovery from nearby clean skin. Assumes metre
     // coordinates; disable for non-human captures or genuine skin-coloured props.
     bool recoverSkinColour = true;
+
+    // Recolour the translucent magenta fringe at hair and cloth edges from the clean
+    // splats around it (mintFringeRecovery). Assumes metre coordinates.
+    bool removeMagentaFringe = true;
 };
 
 

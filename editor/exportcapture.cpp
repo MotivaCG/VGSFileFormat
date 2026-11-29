@@ -136,6 +136,17 @@ void processColour(vgs::Frame &frame,const CaptureSettings &settings,const Expor
         for (size_t i=0;i<frame.colorDc.size();++i) frame.colorDc[i]+=strength*delta[qsizetype(i)];
         if (strength>=1) for (size_t i=0;i<frame.count;++i) frame.colorDc[3*i+1]=std::min(frame.colorDc[3*i+1],.5f*(frame.colorDc[3*i]+frame.colorDc[3*i+2]));
     }
+    if (settings.removeFringe && strength>0) {
+        MintFrame shown;shown.count=frame.count;
+        shown.position=QVector<float>(frame.position.begin(),frame.position.end());
+        shown.colorDc=QVector<float>(frame.colorDc.begin(),frame.colorDc.end());
+        shown.opacity=QVector<float>(frame.opacity.begin(),frame.opacity.end());
+        shown.active=QVector<quint8>(frame.active.begin(),frame.active.end());
+        QVector<float> delta;
+        if (!mintFringeRecovery(shown,&delta,progress)) throw std::runtime_error("Export canceled.");
+        for (size_t i=0;i<frame.colorDc.size();++i) frame.colorDc[i]+=strength*delta[qsizetype(i)];
+        if (strength>=1) for (size_t i=0;i<frame.count;++i) frame.colorDc[3*i+1]=std::min(frame.colorDc[3*i+1],.5f*(frame.colorDc[3*i]+frame.colorDc[3*i+2]));
+    }
 }
 class Baker {
     QMatrix4x4 model;
@@ -447,7 +458,7 @@ static QString pruneSignature(const QVector<PruneFilter> &prunes) {
 }
 static Project withModifierDespill(Project project) {
     const CompiledModifiers compiled(project);auto &s=project.captureSettings;s.despill=compiled.despill;
-    if (compiled.despill) {s.despillStrength=compiled.despillStrength;s.greenGain=compiled.greenGain;s.viewChromaScale=compiled.viewChroma;s.recoverSkin=compiled.recoverSkin;}
+    if (compiled.despill) {s.despillStrength=compiled.despillStrength;s.greenGain=compiled.greenGain;s.viewChromaScale=compiled.viewChroma;s.recoverSkin=compiled.recoverSkin;s.removeFringe=compiled.removeFringe;}
     return project;
 }
 // One scored chunk in the totals: with several prune modifiers, which apply in turn, what
@@ -1129,7 +1140,7 @@ ExportResult exportCaptureFile(const Project &projectAsGiven,const QString &dest
             if (s.despill && !CompiledModifiers(project).greens.isEmpty()) classification=chunk;
             if (s.despill) {
                 MintDespillOptions processing;processing.strength=s.despillStrength;processing.greenGain=s.greenGain;
-                processing.viewChromaScale=s.viewChromaScale;processing.recoverSkinColour=s.recoverSkin;
+                processing.viewChromaScale=s.viewChromaScale;processing.recoverSkinColour=s.recoverSkin;processing.removeMagentaFringe=s.removeFringe;
                 reportHere(QStringLiteral("Processing native color dictionaries"));
                 QString despillError;
                 if (!MintFile::despillLogical(&chunk,1/rate,processing,innerProgress,&despillError)) throw std::runtime_error(despillError.toStdString());

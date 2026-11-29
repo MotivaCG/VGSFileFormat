@@ -156,7 +156,7 @@ struct Modifier {
     // None, only on export, or always - also in the viewport.
     enum DespillMode { DespillNone = 0, DespillOnExport = 1, DespillAlways = 2 };
     int colourDespill = DespillNone;
-    bool colourRecoverSkin = true;
+    bool colourRecoverSkin = true, colourRemoveFringe = true;
     double colourDespillStrength = 1, colourGreenGain = 0.97, colourViewChroma = 0.5;
     std::array<float,9> colourMatrix() const; // row-major
     // Erase: the splats picked by hand, which it removes. A splat is only itself within one
@@ -326,7 +326,7 @@ public:
     // Every active Colour modifier's matrix, in stack order, as one (row-major); identity
     // when there are none. And whether one of them despills, and how strongly.
     std::array<float,9> colour{1,0,0,0,1,0,0,0,1};
-    bool colourChanges = false, despill = false, despillPreview = false, recoverSkin = true;
+    bool colourChanges = false, despill = false, despillPreview = false, recoverSkin = true, removeFringe = true;
     float opacity = 1; // every active Colour modifier's opacity factor, multiplied
     double despillStrength = 1, greenGain = 0.97, viewChroma = 0.5;
     // Erase: the source chunks' records it removes, all active Erase modifiers together;

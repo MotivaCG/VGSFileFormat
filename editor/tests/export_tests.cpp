@@ -1366,6 +1366,26 @@ private slots:
         QCOMPARE(deltas[400*3],0.f);QCOMPARE(deltas[400*3+2],0.f);
         QVERIFY(deltas[400*3+1]>=0 && deltas[400*3+1]<=.02f);
     }
+    void fringeRecoveryRecoloursOnlyTranslucentMagenta() {
+        // A dark brown opaque patch (hair) with, on it: a translucent magenta splat (the
+        // fringe), an opaque magenta one, a translucent pink one (lips) and a translucent
+        // reddish one; and apart, an opaque violet patch (a garment) with a translucent
+        // splat of its own colour at its edge.
+        const int patch=100,n=2*patch+5;MintFrame f;f.count=n;
+        f.active.fill(1,n);f.opacity.fill(.9f,n);f.position.resize(n*3);f.colorDc.resize(n*3);
+        auto set=[&](int i,float x,float y,const float c[3],float opacity) {
+            f.position[i*3]=x;f.position[i*3+1]=y;f.position[i*3+2]=0;f.opacity[i]=opacity;for (int k=0;k<3;++k) f.colorDc[i*3+k]=c[k];};
+        const float hair[3]={.22f,.15f,.12f},violet[3]={.45f,.20f,.55f},magenta[3]={.31f,.14f,.26f},pink[3]={.62f,.32f,.34f},reddish[3]={.5f,.3f,.2f};
+        for (int i=0;i<patch;++i) {set(i,float(i%10)*.005f,1+float(i/10)*.005f,hair,.9f);set(patch+i,1+float(i%10)*.005f,1+float(i/10)*.005f,violet,.9f);}
+        const int fringe=2*patch,opaqueMagenta=fringe+1,lips=fringe+2,red=fringe+3,garmentEdge=fringe+4;
+        set(fringe,.02f,1.02f,magenta,.12f);set(opaqueMagenta,.03f,1.03f,magenta,.9f);set(lips,.02f,1.03f,pink,.12f);
+        set(red,.03f,1.02f,reddish,.12f);set(garmentEdge,1.02f,1.02f,violet,.12f);
+        QVector<float> d;QVERIFY(mintFringeRecovery(f,&d,{}));
+        // The fringe moves most of the way to the hair's colour.
+        for (int k=0;k<3;++k) QVERIFY2(std::abs(f.colorDc[fringe*3+k]+d[fringe*3+k]-hair[k])<.03f,qPrintable(QString::number(d[fringe*3+k])));
+        for (int i:{opaqueMagenta,lips,red,garmentEdge}) for (int k=0;k<3;++k) QVERIFY2(std::abs(d[i*3+k])<1e-4f,qPrintable(QStringLiteral("splat %1").arg(i)));
+        for (int i=0;i<2*patch;++i) for (int k=0;k<3;++k) QCOMPARE(d[i*3+k],0.f);
+    }
     void colourProcessingDiagnostics() {
         const QString path=qEnvironmentVariable("EDITOR_DIAGNOSE_PROJECT");if (path.isEmpty()) QSKIP("Set EDITOR_DIAGNOSE_PROJECT for colour processing diagnostics.");
         Project p;QString error;QVERIFY2(Project::read(path,&p,&error),qPrintable(error));

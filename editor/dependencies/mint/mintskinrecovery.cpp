@@ -161,3 +161,77 @@ bool mintSkinRecovery(const MintFrame& original, const MintFrame& corrected,
     }
     return true;
 }
+
+bool mintFringeRecovery(const MintFrame& frame, QVector<float>* deltas, const MintProgressFn& progress)
+{
+    // Measured on Maria_Simbo_carrito: 1.8% of a frame's splats are magenta (green 0.06
+    // below both red and blue), at median opacity 0.12 against 0.49 for the rest; 89% of
+    // them have clean opaque splats within 3 cm.
+    constexpr float radius = .03f, opaque = .3f;
+    const int n = int(frame.count);
+    deltas->fill(0.0f, n*3);
+    const float* colour = frame.colorDc.constData();
+    auto magenta = [colour](int i) {
+        const float* c = colour + i*3;
+        const float r = std::clamp(c[0],0.0f,1.0f), g = std::clamp(c[1],0.0f,1.0f), b = std::clamp(c[2],0.0f,1.0f);
+        return std::min(r,b) - g;
+    };
+    auto usable = [&frame](int i) {
+        const float* p = frame.position.constData()+i*3;
+        return frame.active[i] && frame.opacity[i] > .005f
+            && std::isfinite(p[0]) && std::isfinite(p[1]) && std::isfinite(p[2]);
+    };
+    Grid clean, coloured;
+    for (int i = 0; i < n; ++i) {
+        if (!usable(i) || frame.opacity[i] <= opaque) continue;
+        (magenta(i) <= .02f ? clean : coloured)[cellFor(frame.position.constData()+i*3, radius)].append(i);
+    }
+    for (int i = 0; i < n; ++i) {
+        if ((i % 4096) == 0 && progress && !progress(100*i/std::max(1,n), QStringLiteral("Removing the magenta fringe"))) return false;
+        if (!usable(i)) continue;
+        // How magenta, and how translucent: opaque splats are left as they are.
+        float amount = std::clamp((magenta(i) - .02f)/.10f, 0.0f, 1.0f);
+        if (amount <= 0.0f) continue;
+        // Magenta and violet only: the fringe's hues run 260-350 degrees, peaking at 330.
+        // Pinks and lips (345-360) fade out, and reds, skin and brown hair (blue below
+        // green) never got here.
+        {
+            const float* c = colour + i*3;
+            const float r = std::clamp(c[0],0.0f,1.0f), g = std::clamp(c[1],0.0f,1.0f), b = std::clamp(c[2],0.0f,1.0f);
+            const float high = std::max({r,g,b}), delta = std::max(high - std::min({r,g,b}), 1e-6f);
+            float hue = 60.0f*(high == r ? (g - b)/delta : high == g ? 2.0f + (b - r)/delta : 4.0f + (r - g)/delta);
+            if (hue < 0.0f) hue += 360.0f;
+            amount *= std::clamp((hue - 250.0f)/20.0f, 0.0f, 1.0f)*std::clamp((355.0f - hue)/20.0f, 0.0f, 1.0f);
+        }
+        const float t = std::clamp((frame.opacity[i] - .35f)/.40f, 0.0f, 1.0f);
+        amount *= 1.0f - t*t*(3.0f - 2.0f*t);
+        if (amount <= 0.0f) continue;
+        const float* p = frame.position.constData()+i*3;
+        const Cell cell = cellFor(p, radius);
+        float cleanWeight = 0, colouredWeight = 0, target[3] = {0,0,0};
+        nearby(clean, cell, [&](int j) {
+            const float d = distance2(p, frame.position.constData()+j*3);
+            if (d >= radius*radius) return;
+            const float w = frame.opacity[j]/(std::sqrt(d) + .003f);
+            cleanWeight += w;
+            for (int c = 0; c < 3; ++c) target[c] += w*colour[j*3+c];
+        });
+        nearby(coloured, cell, [&](int j) {
+            const float d = distance2(p, frame.position.constData()+j*3);
+            if (d < radius*radius) colouredWeight += frame.opacity[j]/(std::sqrt(d) + .003f);
+        });
+        const float* c = colour + i*3;
+        if (cleanWeight + colouredWeight == 0.0f) {
+            const float grey = .2126f*std::clamp(c[0],0.0f,1.0f) + .7152f*std::clamp(c[1],0.0f,1.0f)
+                             + .0722f*std::clamp(c[2],0.0f,1.0f);
+            for (int k = 0; k < 3; ++k) target[k] = grey;
+        } else {
+            // Among mostly magenta neighbours it is a magenta object, not a fringe.
+            amount *= std::clamp((cleanWeight/(cleanWeight + colouredWeight) - .5f)/.3f, 0.0f, 1.0f);
+            if (amount <= 0.0f) continue;
+            for (int k = 0; k < 3; ++k) target[k] /= cleanWeight;
+        }
+        for (int k = 0; k < 3; ++k) (*deltas)[i*3+k] = amount*(target[k] - c[k]);
+    }
+    return true;
+}

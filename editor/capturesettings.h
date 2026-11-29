@@ -20,6 +20,8 @@ struct CaptureSettings {
     // header tells readers. Chosen whenever a .vgs is saved (Export capture, export tasks, the
     // command line, the MCP), and kept in the task or project that export is made from.
     bool uncompressed = false,despill = false,recoverSkin = true;
+    // With the despill: recolour the translucent magenta fringe at hair and cloth edges.
+    bool removeFringe = true;
     // lossy: a .vgs refitted as bones and tracks (FORMAT.md, encoding 3), under half the size
     // at a small visible loss; chosen with the format when a .vgs is saved, like uncompressed.
     bool lossy = false;

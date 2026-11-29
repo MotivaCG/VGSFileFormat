@@ -702,7 +702,7 @@ QVector<ModifierPanel::CacheLayerInfo> ModifierPanel::cacheLayers() const {
             row.cacheable=true;row.retained=s.colourFrames;row.expected=size_t(std::max(0,s.timelineFrames-s.morphTotalFrames));
             row.bytes=s.colourBytes;row.frames=row.expected ? tr("%1 / %2").arg(qulonglong(row.retained)).arg(qulonglong(row.expected)) : QString::number(qulonglong(s.colourFrames));
             row.status=row.expected && row.retained>=row.expected ? tr("Cached") : row.retained ? tr("Partially cached") : tr("Not cached");
-            row.detail=tr("Full precision despill RGB%1. Other color adjustments run on the GPU. SH is corrected on demand, without a full SH copy in each cache entry.").arg(m.colourRecoverSkin ? tr(" and skin recovery") : QString());
+            row.detail=tr("Full precision despill RGB%1. Other color adjustments run on the GPU. SH is corrected on demand, without a full SH copy in each cache entry.").arg(m.colourRecoverSkin && m.colourRemoveFringe ? tr(", skin recovery and fringe removal") : m.colourRecoverSkin ? tr(" and skin recovery") : m.colourRemoveFringe ? tr(" and fringe removal") : QString());
         } else if (mask(m) || (m.type==ModifierType::RemoveGreen && (owner[0]==i || owner[1]==i))) {
             size_t frames=0;
             size_t expected=0;

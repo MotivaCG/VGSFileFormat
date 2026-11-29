@@ -241,7 +241,7 @@ void Project::updatePreviewCacheKeys() {
         }
     }
     const auto rgb=[](const CompiledModifiers &c) {
-        return c.despillPreview ? QJsonObject{{"enabled",true},{"strength",c.despillStrength},{"gain",c.greenGain},{"chroma",c.viewChroma},{"skin",c.recoverSkin}} : QJsonObject{{"enabled",false}};
+        return c.despillPreview ? QJsonObject{{"enabled",true},{"strength",c.despillStrength},{"gain",c.greenGain},{"chroma",c.viewChroma},{"skin",c.recoverSkin},{"fringe",c.removeFringe}} : QJsonObject{{"enabled",false}};
     };
     const auto colourVisibility=[&](const CompiledModifiers &c) {
         if (!c.greensAfterColour()) return QJsonObject{};
@@ -322,7 +322,7 @@ CompiledModifiers::CompiledModifiers(const QVector<Modifier> &modifiers) {
             colourAbove=true;const auto m=modifier.colourMatrix();std::array<float,9> product{};
             for (int r=0;r<3;++r) for (int c=0;c<3;++c) for (int k=0;k<3;++k) product[r*3+c]+=m[r*3+k]*colour[k*3+c];
             colour=product;colourChanges=true;opacity*=float(modifier.colourOpacity);
-            if (modifier.colourDespill!=Modifier::DespillNone) {despill=true;despillPreview=modifier.colourDespill==Modifier::DespillAlways;despillStrength=modifier.colourDespillStrength;greenGain=modifier.colourGreenGain;viewChroma=modifier.colourViewChroma;recoverSkin=modifier.colourRecoverSkin;}
+            if (modifier.colourDespill!=Modifier::DespillNone) {despill=true;despillPreview=modifier.colourDespill==Modifier::DespillAlways;despillStrength=modifier.colourDespillStrength;greenGain=modifier.colourGreenGain;viewChroma=modifier.colourViewChroma;recoverSkin=modifier.colourRecoverSkin;removeFringe=modifier.colourRemoveFringe;}
         }
         else if (modifier.type==ModifierType::Crop) {
             bool valid=false;auto inverse=modifier.crop.transform.matrix().inverted(&valid);
@@ -391,7 +391,7 @@ QJsonArray Project::modifierJson() const {
                 item["erase"]=QJsonObject{{"identity","source-chunk-record"},{"chunks",chunks}};
             }
             else if (m.type==ModifierType::Colour) item["colour"]=QJsonObject{{"opacity",m.colourOpacity},{"exposure",m.colourExposure},{"temperature",m.colourTemperature},{"tint",m.colourTint},{"saturation",m.colourSaturation},
-                {"despill",m.colourDespill!=Modifier::DespillNone},{"despillMode",m.colourDespill==Modifier::DespillAlways ? "always" : m.colourDespill==Modifier::DespillOnExport ? "export" : "none"},{"despillStrength",m.colourDespillStrength},{"greenGain",m.colourGreenGain},{"viewChroma",m.colourViewChroma},{"recoverSkin",m.colourRecoverSkin}};
+                {"despill",m.colourDespill!=Modifier::DespillNone},{"despillMode",m.colourDespill==Modifier::DespillAlways ? "always" : m.colourDespill==Modifier::DespillOnExport ? "export" : "none"},{"despillStrength",m.colourDespillStrength},{"greenGain",m.colourGreenGain},{"viewChroma",m.colourViewChroma},{"recoverSkin",m.colourRecoverSkin},{"removeFringe",m.colourRemoveFringe}};
             else if (m.type==ModifierType::Audio) item["audio"]=QJsonObject{{"source",m.audioFile.isEmpty() ? "capture" : "file"},{"file",m.audioFile},{"offset",m.audioOffset},{"volume",m.audioVolume},{"loop",m.audioLoop}};
             else if (m.type==ModifierType::PruneLowContribution) item["prune"]=QJsonObject{{"percent",m.prune.percent},{"protectAbove",m.prune.protectAbove},{"protectUnit","px-1080p-mean"}};
             else if (m.type==ModifierType::LoopMorph) {
