@@ -86,7 +86,7 @@ public:
   // Rollout commands
   /** Re-reads the capture file, for when it has been written again. */
   void reload();
-  /** Sets the scene's frame rate and range to play the capture once from its start frame. */
+  /** Sets the scene's frame rate and range to play the capture once from frame 0. */
   void fitScene();
   /** The capture's metadata and file, for the Info rollout. */
   MSTR details();

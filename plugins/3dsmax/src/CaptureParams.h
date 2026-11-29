@@ -10,13 +10,10 @@ namespace vgs {
 enum CaptureParam : ParamID {
   pb_file = 0,
   pb_phase = 1,
-  pb_start = 2,
   pb_speed = 3,
   pb_loop = 4,
-  pb_density = 6,
   pb_sh = 7,
   pb_sh_playing = 8,
-  pb_splat_scale = 12,
   pb_viewport_mode = 13,
 };
 

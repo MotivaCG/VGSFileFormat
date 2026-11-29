@@ -322,9 +322,8 @@ void SplatRenderItem::Display(DrawContext &drawContext) {
   effect_.SetMatrixParameter(_M("gWorldView"), fromFloats(wv));
   effect_.SetMatrixParameter(_M("gProjection"), fromFloats(proj));
   effect_.SetFloat4Parameter(_M("gViewport"), Point4(width, height, 1.0f / width, 1.0f / height));
-  effect_.SetFloat4Parameter(_M("gOptions"), Point4(frame->antialiased ? 1.0f : 0.0f,
-                                                    std::max(settings.splatScale, 0.0f), 0.0f,
-                                                    0.0f));
+  effect_.SetFloat4Parameter(_M("gOptions"),
+                             Point4(frame->antialiased ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f));
   const BlendState blendBefore = device.GetBlendState();
   const DepthStencilState depthBefore = device.GetDepthStencilState();
   const RasterizerState rasterBefore = device.GetRasterizerState();

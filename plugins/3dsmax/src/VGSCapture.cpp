@@ -154,7 +154,6 @@ void VGSCapture::update(TimeValue t) {
   Timeline line;
   line.phase = pblock->GetFloat(pb_phase, t);
   line.speed = pblock->GetFloat(pb_speed, t);
-  line.start = pblock->GetTimeValue(pb_start, t);
   line.loop = LoopMode(std::clamp(pblock->GetInt(pb_loop, t), 0, 3));
 
   CapturePlayer::Request request;
@@ -171,8 +170,7 @@ void VGSCapture::update(TimeValue t) {
     request.density = 1.0f;
     request.harmonics = true;
   } else {
-    request.density = viewportRendering(t) == ViewportSparse ? SparseDensity
-                                                             : pblock->GetFloat(pb_density, t);
+    request.density = viewportRendering(t) == ViewportSparse ? SparseDensity : 1.0f;
     request.harmonics = pblock->GetInt(pb_sh, t) != 0 &&
                         !(request.playing && pblock->GetInt(pb_sh_playing, t) != 0);
   }
@@ -185,7 +183,6 @@ void VGSCapture::update(TimeValue t) {
   if (renderItem_) {
     DisplaySettings settings;
     settings.harmonics = request.harmonics;
-    settings.splatScale = pblock->GetFloat(pb_splat_scale, t);
     renderItem_->setFrame(frame_, settings);
   }
 }
@@ -309,11 +306,9 @@ void VGSCapture::fitScene() {
     return;
   if (info.frame_rate > 0)
     SetFrameRate(std::max(1, int(std::lround(info.frame_rate))));
-  const TimeValue start = pblock->GetTimeValue(pb_start, 0);
   const float speed = std::max(0.01f, std::fabs(pblock->GetFloat(pb_speed, 0)));
   const double remaining = info.duration * (1.0 - double(pblock->GetFloat(pb_phase, 0))) / speed;
-  const TimeValue end = std::max(start + SecToTicks(remaining), start + GetTicksPerFrame());
-  ip->SetAnimRange(Interval(start, end));
+  ip->SetAnimRange(Interval(0, std::max(SecToTicks(remaining), GetTicksPerFrame())));
   ip->RedrawViews(ip->GetTime());
 }
 

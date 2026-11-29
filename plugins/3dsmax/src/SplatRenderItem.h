@@ -29,7 +29,6 @@ namespace vgs {
 
 struct DisplaySettings {
   bool harmonics = true; // evaluate the frame's harmonics for the view
-  float splatScale = 1;  // scales every splat's extent, for inspection
   bool operator==(const DisplaySettings &) const = default;
 };
 

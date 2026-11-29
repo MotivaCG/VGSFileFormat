@@ -136,7 +136,7 @@ vgsb_info CapturePlayer::info() const {
 double CapturePlayer::captureSeconds(const Timeline &line, TimeValue t) const {
   const vgsb_info info = this->info();
   const double duration = info.duration;
-  const double elapsed = (TicksToSec(t) - TicksToSec(line.start)) * line.speed;
+  const double elapsed = TicksToSec(t) * line.speed;
   double seconds = line.phase * duration + elapsed;
 
   LoopMode loop = line.loop;

@@ -19,7 +19,7 @@ inline const char *SplatEffectSource = R"HLSL(
 float4x4 gWorldView;
 float4x4 gProjection;
 float4 gViewport;      // width, height in pixels, then 1 / width, 1 / height
-float4 gOptions;       // x: anti-aliased capture, y: splat scale
+float4 gOptions;       // x: anti-aliased capture
 struct VertexIn {
     float2 corner : POSITION;
     float4 colour : COLOR0;
@@ -51,10 +51,9 @@ VertexOut SplatVS(VertexIn IN) {
     float3 jx = (px - clip.x * invW * pw) * invW * (0.5 * gViewport.x);
     float3 jy = (py - clip.y * invW * pw) * invW * (0.5 * gViewport.y);
 
-    float s2 = gOptions.y * gOptions.y;
     float3x3 sigma = float3x3(IN.covA.x, IN.covA.y, IN.covA.z,
                               IN.covA.y, IN.covB.x, IN.covB.y,
-                              IN.covA.z, IN.covB.y, IN.covB.z) * s2;
+                              IN.covA.z, IN.covB.y, IN.covB.z);
     float3x3 W = (float3x3)gWorldView;
     float3x3 sigmaView = mul(transpose(W), mul(sigma, W));
 

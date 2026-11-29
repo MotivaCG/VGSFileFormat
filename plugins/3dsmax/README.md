@@ -70,12 +70,11 @@ not, silently.
 - **File > Import** a `.vgs` (or `.pgs`): one VGS Capture per file, and the scene's frame
   rate and range fitted to it. Or **Create > Geometry > VGS > VGS Capture**, click to
   place, then **Open Capture...**.
-- **Capture** rollout: Open Capture (another file at any time), Reload, Fit Scene, Phase,
-  Start Frame, Speed, Loop (From Capture / No Loop / Loop / Ping-Pong). Time mapping and
-  looping are the Houdini plugin's.
-- **Viewport** rollout: Rendering (VGS Plugin / Native / Sparse / Box, above), Density (thins
-  the splats, keeping overlaps as opaque), Splat Scale (for inspection), Harmonics and Off
-  While Playing.
+- **Capture** rollout: Open Capture (another file at any time), Reload, Fit Scene, Phase
+  (the point of the capture shown at frame 0), Speed, Loop (From Capture / No Loop / Loop /
+  Ping-Pong). Looping is the Houdini plugin's.
+- **Viewport** rollout: Rendering (VGS Plugin / Native / Sparse / Box, above), Harmonics
+  and Off While Playing. Every splat is drawn at its own size (Sparse aside).
 - **VGS Info** rollout, last: the logo and what the capture says about itself (title,
   author and studio, project and take, copyright, duration and frames, splats and SH
   degree, how it plays, its size in metres, the file and its size).
@@ -83,8 +82,8 @@ not, silently.
   scene's system units.
 - `VGS_SLOTS`, `VGS_THREADS`, `VGS_PLAYBACK_WAIT_MS`: as in the other integrations.
 
-MAXScript: the class is `VGSCapture`; its parameters are `file`, `phase`, `startFrame`,
-`speed`, `viewportDensity`, `harmonics`, `harmonicsOffWhilePlaying`, `splatScale`, and,
+MAXScript: the class is `VGSCapture`; its parameters are `file`, `phase`,
+`speed`, `harmonics`, `harmonicsOffWhilePlaying`, and,
 by name (the mixin interface `VGSCaptureModes`), `viewportRendering` (`#plugin`,
 `#native`, `#sparse`, `#box`) and `loop` (`#fromCapture`, `#noLoop`, `#loop`,
 `#pingPong`); the parameter block holds those two as `viewportRenderingIndex` and

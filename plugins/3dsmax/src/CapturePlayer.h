@@ -24,9 +24,8 @@ enum class LoopMode { FromCapture = 0, None = 1, Loop = 2, PingPong = 3 };
 
 /** How scene time maps to capture time. */
 struct Timeline {
-  double phase = 0;    // 0..1: the point of the capture shown at the start frame
-  double speed = 1;    // negative plays backwards
-  TimeValue start = 0; // the scene time at which the phase is shown
+  double phase = 0; // 0..1: the point of the capture shown at scene time 0
+  double speed = 1; // negative plays backwards
   LoopMode loop = LoopMode::FromCapture;
 };
 

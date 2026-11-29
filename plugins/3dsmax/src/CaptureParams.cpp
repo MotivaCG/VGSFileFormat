@@ -100,8 +100,6 @@ public:
 CaptureRollout captureRollout;
 InfoRollout infoRollout;
 
-constexpr int TimeLimit = 1 << 30;
-
 ParamBlockDesc2 paramBlockDesc(
     0, _T("params"), 0, &classDesc, P_AUTO_CONSTRUCT + P_AUTO_UI + P_MULTIMAP, 0,
     3,
@@ -120,11 +118,6 @@ ParamBlockDesc2 paramBlockDesc(
         p_range, 0.0f, 1.0f,
         p_ui, map_capture, TYPE_SPINNER, EDITTYPE_FLOAT, IDC_PHASE_EDIT, IDC_PHASE_SPIN, 0.01f,
         p_end,
-    pb_start, _T("startFrame"), TYPE_TIMEVALUE, 0, IDS_START,
-        p_default, 0,
-        p_range, -TimeLimit, TimeLimit,
-        p_ui, map_capture, TYPE_SPINNER, EDITTYPE_TIME, IDC_START_EDIT, IDC_START_SPIN, SPIN_AUTOSCALE,
-        p_end,
     pb_speed, _T("speed"), TYPE_FLOAT, P_ANIMATABLE, IDS_SPEED,
         p_default, 1.0f,
         p_range, -100.0f, 100.0f,
@@ -142,16 +135,6 @@ ParamBlockDesc2 paramBlockDesc(
         p_ui, map_viewport, TYPE_INT_COMBOBOX, IDC_VIEWPORT_MODE_COMBO, 4,
             IDS_VIEWPORT_PLUGIN, IDS_VIEWPORT_NATIVE, IDS_VIEWPORT_SPARSE, IDS_VIEWPORT_BOX,
         p_vals, int(ViewportPlugin), int(ViewportNative), int(ViewportSparse), int(ViewportBox),
-        p_end,
-    pb_density, _T("viewportDensity"), TYPE_FLOAT, 0, IDS_DENSITY,
-        p_default, 1.0f,
-        p_range, 0.01f, 1.0f,
-        p_ui, map_viewport, TYPE_SPINNER, EDITTYPE_FLOAT, IDC_DENSITY_EDIT, IDC_DENSITY_SPIN, 0.01f,
-        p_end,
-    pb_splat_scale, _T("splatScale"), TYPE_FLOAT, 0, IDS_SPLAT_SCALE,
-        p_default, 1.0f,
-        p_range, 0.01f, 10.0f,
-        p_ui, map_viewport, TYPE_SPINNER, EDITTYPE_FLOAT, IDC_SPLAT_SCALE_EDIT, IDC_SPLAT_SCALE_SPIN, 0.01f,
         p_end,
     pb_sh, _T("harmonics"), TYPE_BOOL, 0, IDS_SH,
         p_default, TRUE,

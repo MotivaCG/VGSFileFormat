@@ -7,7 +7,7 @@ LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
 
 IDR_LOGO RCDATA "logo.png"
 
-IDD_CAPTURE DIALOGEX 0, 0, 108, 92
+IDD_CAPTURE DIALOGEX 0, 0, 108, 79
 STYLE DS_SETFONT | WS_CHILD | WS_VISIBLE
 FONT 8, "MS Sans Serif", 0, 0, 0x0
 BEGIN
@@ -17,30 +17,21 @@ BEGIN
     RTEXT           "Phase:",IDC_STATIC,4,38,40,8
     CONTROL         "",IDC_PHASE_EDIT,"CustEdit",WS_TABSTOP,47,37,44,10
     CONTROL         "",IDC_PHASE_SPIN,"SpinnerControl",0x0,92,37,7,10
-    RTEXT           "Start Frame:",IDC_STATIC,4,51,40,8
-    CONTROL         "",IDC_START_EDIT,"CustEdit",WS_TABSTOP,47,50,44,10
-    CONTROL         "",IDC_START_SPIN,"SpinnerControl",0x0,92,50,7,10
-    RTEXT           "Speed:",IDC_STATIC,4,64,40,8
-    CONTROL         "",IDC_SPEED_EDIT,"CustEdit",WS_TABSTOP,47,63,44,10
-    CONTROL         "",IDC_SPEED_SPIN,"SpinnerControl",0x0,92,63,7,10
-    RTEXT           "Loop:",IDC_STATIC,4,78,40,8
-    COMBOBOX        IDC_LOOP_COMBO,47,76,57,60,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    RTEXT           "Speed:",IDC_STATIC,4,51,40,8
+    CONTROL         "",IDC_SPEED_EDIT,"CustEdit",WS_TABSTOP,47,50,44,10
+    CONTROL         "",IDC_SPEED_SPIN,"SpinnerControl",0x0,92,50,7,10
+    RTEXT           "Loop:",IDC_STATIC,4,65,40,8
+    COMBOBOX        IDC_LOOP_COMBO,47,63,57,60,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
 END
 
-IDD_VIEWPORT DIALOGEX 0, 0, 108, 75
+IDD_VIEWPORT DIALOGEX 0, 0, 108, 49
 STYLE DS_SETFONT | WS_CHILD | WS_VISIBLE
 FONT 8, "MS Sans Serif", 0, 0, 0x0
 BEGIN
     RTEXT           "Rendering:",IDC_STATIC,4,7,40,8
     COMBOBOX        IDC_VIEWPORT_MODE_COMBO,47,5,57,60,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    RTEXT           "Density:",IDC_STATIC,4,21,40,8
-    CONTROL         "",IDC_DENSITY_EDIT,"CustEdit",WS_TABSTOP,47,20,44,10
-    CONTROL         "",IDC_DENSITY_SPIN,"SpinnerControl",0x0,92,20,7,10
-    RTEXT           "Splat Scale:",IDC_STATIC,4,34,40,8
-    CONTROL         "",IDC_SPLAT_SCALE_EDIT,"CustEdit",WS_TABSTOP,47,33,44,10
-    CONTROL         "",IDC_SPLAT_SCALE_SPIN,"SpinnerControl",0x0,92,33,7,10
-    CONTROL         "Harmonics",IDC_SH_CHECK,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,8,48,96,10
-    CONTROL         "Off While Playing",IDC_SH_PLAYING_CHECK,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,16,60,88,10
+    CONTROL         "Harmonics",IDC_SH_CHECK,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,8,22,96,10
+    CONTROL         "Off While Playing",IDC_SH_PLAYING_CHECK,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,16,34,88,10
 END
 
 IDD_INFO DIALOGEX 0, 0, 108, 136
@@ -69,12 +60,9 @@ BEGIN
     // parameter-block names end in "Index" so that MAXScript does not match them first.
     IDS_FILE "Capture File"
     IDS_PHASE "Phase"
-    IDS_START "Start Frame"
     IDS_SPEED "Speed"
     IDS_LOOP "Loop Index"
     IDS_VIEWPORT_MODE "Viewport Rendering Index"
-    IDS_DENSITY "Viewport Density"
-    IDS_SPLAT_SCALE "Splat Scale"
     IDS_SH "Harmonics"
     IDS_SH_PLAYING "Harmonics Off While Playing"
 
