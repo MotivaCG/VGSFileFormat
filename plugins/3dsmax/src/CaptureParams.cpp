@@ -138,7 +138,7 @@ ParamBlockDesc2 paramBlockDesc(
             int(LoopMode::PingPong),
         p_end,
     pb_viewport_mode, _T("viewportRenderingIndex"), TYPE_INT, 0, IDS_VIEWPORT_MODE,
-        p_default, int(ViewportNative),
+        p_default, int(ViewportPlugin),
         p_ui, map_viewport, TYPE_INT_COMBOBOX, IDC_VIEWPORT_MODE_COMBO, 4,
             IDS_VIEWPORT_PLUGIN, IDS_VIEWPORT_NATIVE, IDS_VIEWPORT_SPARSE, IDS_VIEWPORT_BOX,
         p_vals, int(ViewportPlugin), int(ViewportNative), int(ViewportSparse), int(ViewportBox),

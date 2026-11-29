@@ -1,6 +1,7 @@
 #include "NativePoints.h"
 
 #include <iFnPub.h>
+#include <iparamb2.h>
 #include <max.h>
 #include <plugapi.h>
 
@@ -74,6 +75,20 @@ private:
   MSTR name_;
 };
 
+/** Sets the integer or boolean parameter `name` in whichever of `object`'s parameter
+ * blocks declares it. Returns false if none does. */
+bool setIntParam(Object *object, const MCHAR *name, int value) {
+  for (int i = 0; i < object->NumParamBlocks(); ++i) {
+    IParamBlock2 *block = object->GetParamBlock(i);
+    if (!block)
+      continue;
+    const int index = block->GetDesc()->NameToIndex(name);
+    if (index >= 0)
+      return block->SetValue(block->IndextoID(index), 0, value) != FALSE;
+  }
+  return false;
+}
+
 /** Appends an empty parameter and returns it, so tables are filled in place, not copied. */
 FPValue &addParam(FPParams &params) {
   // Room for every parameter up front: growing would copy the tables already filled.
@@ -109,6 +124,8 @@ Object *buildNativePoints(const SplatFrame &frame, bool harmonics, std::string &
     object->MaybeAutoDelete();
     return nullptr;
   };
+  // The capture draws as splats only, without the Points object's floor icon.
+  setIntParam(object, _M("displayIcon"), FALSE);
 
   const int n = int(frame.count);
   Call addPoints(fp, desc, _M("AddPoints"));

@@ -5,14 +5,14 @@ timeline. The same player as the other integrations (`plugins/vgsbridge`, compil
 `VGSBRIDGE_STATIC`) decodes ahead of the playhead; what is particular to Max is how the
 frames are drawn and rendered:
 
-- **Viewport**: Viewport Rendering picks who draws it. **Native** (the default): the object
-  evaluates to an Editable_Point of the instant, Max's own Gaussian splats, rebuilt every
-  frame (about 8 fps without harmonics on a 200k-splat capture); what the viewport shows is
-  what Arnold renders. **Plugin**: a splat renderer of its own, a Nitrous custom render item
-  (`src/SplatRenderItem.cpp`, effect in `src/SplatShader.h`), about 30 fps, looking as
-  Native does without its speckle. **Sparse**: Native with one splat in a hundred, about
-  60 fps, to see where and how it moves. **Box**: only the capture's bounding box, nothing
-  decoded.
+- **Viewport**: Viewport Rendering picks who draws it. **VGS Plugin** (the default): a
+  splat renderer of its own, a Nitrous custom render item (`src/SplatRenderItem.cpp`,
+  effect in `src/SplatShader.h`), about 30 fps, looking as Native does without its
+  speckle. **Native**: the object evaluates to an Editable_Point of the instant, Max's own
+  Gaussian splats (without the Points object's icon), rebuilt every frame (about 8 fps
+  without harmonics on a 200k-splat capture); what the viewport shows is what Arnold
+  renders. **Sparse**: Native with one splat in a hundred, about 60 fps, to see where and
+  how it moves. **Box**: only the capture's bounding box, nothing decoded.
 - **Render**: between Max's pre- and post-render notifications the object evaluates to an
   Editable_Point holding the instant as Max's own Gaussian splats (`src/NativePoints.cpp`),
   always with every splat, its harmonics and, when the capture has them, its normals
@@ -73,7 +73,7 @@ not, silently.
 - **Capture** rollout: Open Capture (another file at any time), Reload, Fit Scene, Phase,
   Start Frame, Speed, Loop (From Capture / No Loop / Loop / Ping-Pong). Time mapping and
   looping are the Houdini plugin's.
-- **Viewport** rollout: Rendering (Plugin / Native / Sparse / Box, above), Density (thins
+- **Viewport** rollout: Rendering (VGS Plugin / Native / Sparse / Box, above), Density (thins
   the splats, keeping overlaps as opaque), Splat Scale (for inspection), Harmonics and Off
   While Playing.
 - **VGS Info** rollout, last: the logo and what the capture says about itself (title,
@@ -122,7 +122,7 @@ $env:VGS_TEST_CAPTURE = "D:\...\boxingfull.vgs"; $env:VGS_TEST_OUT = "D:\...\out
   harmonics, 1.8 s without (about 30 fps);
 - Native: an Editable_Point rebuilt each frame, 31 frames in 3.6-3.9 s without harmonics
   (about 8 fps); Sparse (about 2k splats): 61 frames in 1.0 s; Box: 61 frames in 0.3-0.5 s;
-- Plugin looks the same under each colour management mode (OCIO, Gamma, Unmanaged) and
+- VGS Plugin looks the same under each colour management mode (OCIO, Gamma, Unmanaged) and
   as Native does: blue shirt 64,99,176 against 65,101,178, white belt 247,235,242 in both,
   RMS 0.03 over the silhouette.
 
@@ -130,7 +130,7 @@ $env:VGS_TEST_CAPTURE = "D:\...\boxingfull.vgs"; $env:VGS_TEST_OUT = "D:\...\out
 
 ## Known behaviour
 
-- Plugin draws with the gizmos (its render item is in that visibility group). There
+- VGS Plugin draws with the gizmos (its render item is in that visibility group). There
   Nitrous writes values straight to the screen whatever Max's colour management (measured:
   0.5 grey shows as 127 under OCIO, Gamma and Unmanaged), so the capture's sRGB colours
   are drawn and blended as they are, in display space, as it was trained, and as Max's
