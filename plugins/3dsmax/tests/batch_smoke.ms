@@ -17,7 +17,7 @@
     c.file = capturePath
     -- Plugin mode, so that c.min / c.max are the capture's own bounds (an Editable_Point's
     -- box is at least 10 system units wide). Renders always use the native splats.
-    c.viewportRendering = #plugin
+    c.viewportMode = #plugin
     say ("describe: " + (substituteString (VGSTools.describe c) "\r\n" " | "))
     for f in #(0, 1, 2, 10, 30, 31) do
     (

@@ -68,7 +68,122 @@ void quatMatrix(const float q[4], float m[9]) {
 
 std::atomic<uint64_t> nextSerial{1};
 
+// Real spherical harmonics bases of degrees 1 to 3, as in 3D Gaussian Splatting.
+constexpr float ShC1 = 0.4886025119029199f;
+constexpr float ShC2[5] = {1.0925484305920792f, -1.0925484305920792f, 0.31539156525252005f,
+                           -1.0925484305920792f, 0.5462742152960396f};
+constexpr float ShC3[7] = {-0.5900435899266435f, 2.890611442640554f, -0.4570457994644658f,
+                           0.3731763325901154f,  -0.4570457994644658f, 1.445305721320277f,
+                           -0.5900435899266435f};
+
+/** Solves `a x = b` for x, `a` n x n (row major), by Gaussian elimination with pivoting. */
+void solve(std::vector<double> a, std::vector<double> &b, int n) {
+  for (int col = 0; col < n; ++col) {
+    int pivot = col;
+    for (int r = col + 1; r < n; ++r)
+      if (std::abs(a[r * n + col]) > std::abs(a[pivot * n + col]))
+        pivot = r;
+    for (int c = 0; c < n; ++c)
+      std::swap(a[col * n + c], a[pivot * n + c]);
+    std::swap(b[col], b[pivot]);
+    for (int r = 0; r < n; ++r) {
+      if (r == col)
+        continue;
+      const double f = a[r * n + col] / a[col * n + col];
+      for (int c = col; c < n; ++c)
+        a[r * n + c] -= f * a[col * n + c];
+      b[r] -= f * b[col];
+    }
+  }
+  for (int r = 0; r < n; ++r)
+    b[r] /= a[r * n + r];
+}
+
 } // namespace
+
+int shBasis(const Point3 &direction, int coefficients, float basis[15]) {
+  const float x = direction.x, y = direction.y, z = direction.z;
+  int terms = 0;
+  if (coefficients >= 3) {
+    basis[0] = -ShC1 * y, basis[1] = ShC1 * z, basis[2] = -ShC1 * x;
+    terms = 3;
+  }
+  if (coefficients >= 8) {
+    const float xx = x * x, yy = y * y, zz = z * z;
+    basis[3] = ShC2[0] * x * y;
+    basis[4] = ShC2[1] * y * z;
+    basis[5] = ShC2[2] * (2 * zz - xx - yy);
+    basis[6] = ShC2[3] * x * z;
+    basis[7] = ShC2[4] * (xx - yy);
+    terms = 8;
+    if (coefficients >= 15) {
+      basis[8] = ShC3[0] * y * (3 * xx - yy);
+      basis[9] = ShC3[1] * x * y * z;
+      basis[10] = ShC3[2] * y * (4 * zz - xx - yy);
+      basis[11] = ShC3[3] * z * (2 * zz - 3 * xx - 3 * yy);
+      basis[12] = ShC3[4] * x * (4 * zz - xx - yy);
+      basis[13] = ShC3[5] * z * (xx - yy);
+      basis[14] = ShC3[6] * x * (xx - 3 * yy);
+      terms = 15;
+    }
+  }
+  return terms;
+}
+
+const ShRotation &captureToObjectSh() {
+  // Each band turns on its own: the object-axes coefficients reproduce, along any object
+  // direction d, what the capture's give along objectToCapture(d). Fitted by least squares
+  // over directions spread on the sphere; the fit is exact, the rotation being one.
+  static const ShRotation rotation = [] {
+    ShRotation m{};
+    constexpr int Samples = 64;
+    std::vector<Point3> directions;
+    for (int i = 0; i < Samples; ++i) {
+      const double z = 1.0 - 2.0 * (i + 0.5) / Samples;
+      const double r = std::sqrt(std::max(0.0, 1.0 - z * z));
+      const double phi = i * 2.399963229728653; // the golden angle
+      directions.emplace_back(float(r * std::cos(phi)), float(r * std::sin(phi)), float(z));
+    }
+    std::vector<std::array<float, 15>> object(Samples), capture(Samples);
+    for (int i = 0; i < Samples; ++i) {
+      shBasis(directions[i], 15, object[i].data());
+      shBasis(objectToCapture(directions[i]), 15, capture[i].data());
+    }
+    const int bands[3][2] = {{0, 3}, {3, 5}, {8, 7}};
+    for (const auto &band : bands) {
+      const int first = band[0], n = band[1];
+      std::vector<double> normal(size_t(n) * n, 0.0);
+      for (int i = 0; i < Samples; ++i)
+        for (int a = 0; a < n; ++a)
+          for (int b = 0; b < n; ++b)
+            normal[a * n + b] += double(object[i][first + a]) * object[i][first + b];
+      // Column k of the band: the object coefficients of capture coefficient k alone.
+      for (int k = 0; k < n; ++k) {
+        std::vector<double> rhs(n, 0.0);
+        for (int i = 0; i < Samples; ++i)
+          for (int a = 0; a < n; ++a)
+            rhs[a] += double(object[i][first + a]) * capture[i][first + k];
+        solve(normal, rhs, n);
+        for (int a = 0; a < n; ++a)
+          m[first + a][first + k] = float(std::abs(rhs[a]) < 1e-6 ? 0.0 : rhs[a]);
+      }
+    }
+    return m;
+  }();
+  return rotation;
+}
+
+void splatColour(const SplatFrame &frame, size_t i, const Point3 &direction, float rgb[3]) {
+  const size_t n = frame.count;
+  float basis[15];
+  const int terms = shBasis(direction, frame.sh.empty() ? 0 : frame.shCoefficients, basis);
+  for (int c = 0; c < 3; ++c) {
+    float value = ShC0 * frame.radiance[i * 4 + c] + 0.5f;
+    for (int t = 0; t < terms; ++t)
+      value += basis[t] * frame.sh[(size_t(t) * n + i) * 3 + size_t(c)];
+    rgb[c] = value;
+  }
+}
 
 float unitsPerMetre() {
   const double metresPerUnit = GetSystemUnitScale(UNITS_METERS);

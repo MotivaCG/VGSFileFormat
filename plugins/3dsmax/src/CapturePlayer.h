@@ -11,6 +11,7 @@
 
 #include <max.h>
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -58,6 +59,30 @@ float unitsPerMetre();
 inline Point3 captureToObject(float x, float y, float z) { return Point3(x, -z, y); }
 /** Object axes to capture axes. */
 inline Point3 objectToCapture(const Point3 &p) { return Point3(p.x, p.z, -p.y); }
+
+/** The SH DC constant: a DC term `dc` gives the colour 0.5 + ShC0 * dc. */
+constexpr float ShC0 = 0.28209479177387814f;
+
+/**
+ * The real SH basis of degrees 1 to 3 along `direction` (unit), as in 3D Gaussian
+ * Splatting, in the order of a frame's planes.
+ * @return The terms filled: 0, 3, 8 or 15, as many as `coefficients` holds.
+ */
+int shBasis(const Point3 &direction, int coefficients, float basis[15]);
+
+/** A linear map of the 15 SH coefficients beyond DC: out[j] = sum over k of m[j][k] in[k]. */
+using ShRotation = std::array<std::array<float, 15>, 15>;
+
+/** The turn of SH coefficients from capture axes to object axes (captureToObject), which
+ * keeps each splat's view-dependent colour while directions are taken in object axes. */
+const ShRotation &captureToObjectSh();
+
+/**
+ * The colour of splat `i` of `frame` seen along `direction` (unit, capture axes): its DC
+ * term plus whatever harmonics the frame holds, sRGB-encoded as the capture was trained.
+ * @param[out] rgb The colour, unclamped.
+ */
+void splatColour(const SplatFrame &frame, size_t i, const Point3 &direction, float rgb[3]);
 
 /** Plays one capture file. Thread-safe: the viewport and a render may call it at once. */
 class CapturePlayer {

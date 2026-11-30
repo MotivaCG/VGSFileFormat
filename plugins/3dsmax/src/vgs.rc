@@ -7,7 +7,7 @@ LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
 
 IDR_LOGO RCDATA "logo.png"
 
-IDD_CAPTURE DIALOGEX 0, 0, 108, 92
+IDD_CAPTURE DIALOGEX 0, 0, 108, 79
 STYLE DS_SETFONT | WS_CHILD | WS_VISIBLE
 FONT 8, "MS Sans Serif", 0, 0, 0x0
 BEGIN
@@ -22,15 +22,27 @@ BEGIN
     CONTROL         "",IDC_SPEED_SPIN,"SpinnerControl",0x0,92,50,7,10
     RTEXT           "Loop:",IDC_STATIC,4,65,40,8
     COMBOBOX        IDC_LOOP_COMBO,47,63,57,60,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    RTEXT           "Render:",IDC_STATIC,4,78,40,8
-    COMBOBOX        IDC_RENDER_SPLATS_COMBO,47,76,57,60,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+END
+
+IDD_RENDERING DIALOGEX 0, 0, 108, 62
+STYLE DS_SETFONT | WS_CHILD | WS_VISIBLE
+FONT 8, "MS Sans Serif", 0, 0, 0x0
+BEGIN
+    RTEXT           "Intensity (EV):",IDC_STATIC,2,6,53,8
+    CONTROL         "",IDC_INTENSITY_EDIT,"CustEdit",WS_TABSTOP,57,5,34,10
+    CONTROL         "",IDC_INTENSITY_SPIN,"SpinnerControl",0x0,92,5,7,10
+    RTEXT           "Splats:",IDC_STATIC,4,20,40,8
+    COMBOBOX        IDC_RENDER_SPLATS_COMBO,47,18,57,60,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    RTEXT           "Harmonics:",IDC_STATIC,4,34,40,8
+    COMBOBOX        IDC_RENDER_SH_COMBO,47,32,57,60,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    CONTROL         "Invert View Transform",IDC_INVERT_VIEW_CHECK,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,8,48,96,10
 END
 
 IDD_VIEWPORT DIALOGEX 0, 0, 108, 49
 STYLE DS_SETFONT | WS_CHILD | WS_VISIBLE
 FONT 8, "MS Sans Serif", 0, 0, 0x0
 BEGIN
-    RTEXT           "Rendering:",IDC_STATIC,4,7,40,8
+    RTEXT           "Mode:",IDC_STATIC,4,7,40,8
     COMBOBOX        IDC_VIEWPORT_MODE_COMBO,47,5,57,60,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     CONTROL         "Harmonics",IDC_SH_CHECK,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,8,22,96,10
     CONTROL         "Off While Playing",IDC_SH_PLAYING_CHECK,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,16,34,88,10
@@ -55,19 +67,23 @@ BEGIN
     IDS_IMPORT_SHORT "VGS"
 
     IDS_CAPTURE_ROLLOUT "Capture"
+    IDS_RENDERING_ROLLOUT "Rendering"
     IDS_VIEWPORT_ROLLOUT "Viewport"
     IDS_INFO_ROLLOUT "VGS Info"
 
-    // Loop and Viewport Rendering are scripted by name (CaptureParams.cpp); their
+    // Loop, Viewport Mode, Render Splats and Render Harmonics are scripted by name (CaptureParams.cpp); their
     // parameter-block names end in "Index" so that MAXScript does not match them first.
     IDS_FILE "Capture File"
     IDS_PHASE "Phase"
     IDS_SPEED "Speed"
     IDS_LOOP "Loop Index"
-    IDS_VIEWPORT_MODE "Viewport Rendering Index"
+    IDS_VIEWPORT_MODE "Viewport Mode Index"
     IDS_SH "Harmonics"
     IDS_SH_PLAYING "Harmonics Off While Playing"
     IDS_RENDER_SPLATS "Render Splats Index"
+    IDS_INTENSITY "Intensity (EV)"
+    IDS_INVERT_VIEW "Invert View Transform"
+    IDS_RENDER_HARMONICS "Render Harmonics Index"
 
     IDS_OPEN_CAPTION "Open VGS Capture"
     IDS_FILE_TYPES "VGS Captures (*.vgs;*.pgs)|*.vgs;*.pgs|All Files (*.*)|*.*|"
@@ -84,4 +100,13 @@ BEGIN
 
     IDS_RENDER_FILTERED "Filtered"
     IDS_RENDER_ORIGINAL "Original"
+
+    IDS_HARMONICS_FROM_CAMERA "From Camera"
+    IDS_HARMONICS_PER_RAY "Per Ray"
+    IDS_HARMONICS_OFF "Off"
+
+    IDS_INTENSITY_TIP "Brightness of the capture in stops, in the viewport and in renders: each +1 doubles the light the splats give off."
+    IDS_RENDER_SPLATS_TIP "Renders only. Filtered: the splats get, for the render camera, the 0.3-pixel filter the capture was trained with, so thin splats do not show as streaks. Original: the splats as stored, sharper but streaky."
+    IDS_RENDER_HARMONICS_TIP "Renders only: how splats change colour with the view. From Camera: worked out for the render camera, as in the viewport; exact and fastest, but reflections and refractions see the camera's colours. Per Ray: the renderer works it out for every ray, reflections included; slower to prepare. Off: the base colour only."
+    IDS_INVERT_VIEW_TIP "Renders only. Undoes the frame buffer's view transform (ACES by default) on the splats, so renders show the capture as captured, as the viewport does. Off, the view transform darkens the mid-tones and dims the whites."
 END

@@ -32,6 +32,15 @@ bool RenderView::operator==(const RenderView &other) const {
          focalY == other.focalY && perspective == other.perspective;
 }
 
+Viewpoint viewpointOf(const RenderView &view, const Matrix3 &objectToWorld) {
+  const Matrix3 cameraToObject = Inverse(objectToWorld * view.worldToCamera);
+  Viewpoint out;
+  out.eye = cameraToObject.GetTrans();
+  out.forward = Normalize(VectorTransform(cameraToObject, Point3(0.0f, 0.0f, -1.0f)));
+  out.perspective = view.perspective;
+  return out;
+}
+
 RenderView renderViewFrom(const RenderGlobalContext &context) {
   RenderView view;
   view.worldToCamera = context.worldToCam;

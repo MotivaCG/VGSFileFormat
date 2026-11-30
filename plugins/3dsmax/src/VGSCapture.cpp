@@ -127,8 +127,8 @@ void VGSCapture::setIntParam(ParamID id, int value) {
     pblock->SetValue(id, GetCOREInterface()->GetTime(), value);
 }
 
-ViewportRendering VGSCapture::viewportRendering(TimeValue t) const {
-  return pblock ? ViewportRendering(std::clamp(pblock->GetInt(pb_viewport_mode, t), 0, 3))
+ViewportMode VGSCapture::viewportMode(TimeValue t) const {
+  return pblock ? ViewportMode(std::clamp(pblock->GetInt(pb_viewport_mode, t), 0, 3))
                 : ViewportPlugin;
 }
 
@@ -147,7 +147,7 @@ void VGSCapture::update(TimeValue t) {
   }
 
   // Nothing to decode without a capture, or when only the box is drawn.
-  if (!player_.isOpen() || (!rendering_ && viewportRendering(t) == ViewportBox)) {
+  if (!player_.isOpen() || (!rendering_ && viewportMode(t) == ViewportBox)) {
     frame_.reset();
     if (renderItem_)
       renderItem_->setFrame(nullptr, {});
@@ -173,7 +173,7 @@ void VGSCapture::update(TimeValue t) {
     request.density = 1.0f;
     request.harmonics = true;
   } else {
-    request.density = viewportRendering(t) == ViewportSparse ? SparseDensity : 1.0f;
+    request.density = viewportMode(t) == ViewportSparse ? SparseDensity : 1.0f;
     request.harmonics = pblock->GetInt(pb_sh, t) != 0 &&
                         !(request.playing && pblock->GetInt(pb_sh_playing, t) != 0);
   }
@@ -186,13 +186,14 @@ void VGSCapture::update(TimeValue t) {
   if (renderItem_) {
     DisplaySettings settings;
     settings.harmonics = request.harmonics;
+    settings.gain = std::exp2(pblock->GetFloat(pb_intensity, t));
     renderItem_->setFrame(frame_, settings);
   }
 }
 
 ObjectState VGSCapture::Eval(TimeValue t) {
   update(t);
-  const ViewportRendering mode = viewportRendering(t);
+  const ViewportMode mode = viewportMode(t);
   const bool native = rendering_ || mode == ViewportNative || mode == ViewportSparse;
   if (native) {
     if (Object *object = nativeFrame(t, true)) {
@@ -217,29 +218,48 @@ Interval VGSCapture::ObjectValidity(TimeValue t) {
 Object *VGSCapture::nativeFrame(TimeValue t, bool harmonics) {
   if (!frame_)
     return nullptr;
-  harmonics = harmonics && frame_->shCoefficients > 0;
+  // Renders: Harmonics picks whether the harmonics are evaluated for the render camera,
+  // handed to the renderer to evaluate per ray, or left out, and Splats whether the splats
+  // get the rasterizer's filter for the camera. Without a camera to work from (a parallel
+  // one, say), both fall back to handing the splats over as stored. The viewport's native
+  // splats are as stored, with their harmonics per ray.
+  const RenderHarmonics mode =
+      rendering_ && pblock
+          ? RenderHarmonics(std::clamp(pblock->GetInt(pb_render_harmonics, t), 0, 2))
+          : HarmonicsPerRay;
+  harmonics = harmonics && frame_->shCoefficients > 0 && mode != HarmonicsOff;
+  const bool wantsFilter =
+      rendering_ && pblock && pblock->GetInt(pb_render_splats, t) == RenderFiltered;
+  const bool wantsCamera = rendering_ && harmonics && mode == HarmonicsFromCamera;
 
-  // Renders get the rasterizer's filter for their camera unless Render Splats is Original;
-  // the viewport draws them as stored.
   RenderView view;
   Matrix3 objectToWorld;
-  if (rendering_ && renderView_.valid() && pblock &&
-      pblock->GetInt(pb_render_splats, t) == RenderFiltered) {
+  if ((wantsFilter || wantsCamera) && renderView_.valid()) {
     if (INode *node = GetCOREInterface7()->FindNodeFromBaseObject(this)) {
       view = renderView_;
       objectToWorld = node->GetObjectTM(t);
     }
   }
+  const bool filter = wantsFilter && view.valid();
+  const bool fromCamera = wantsCamera && view.valid();
+  // The exposure everywhere; renders also undo the frame buffer's view transform.
+  const SplatGrade grade(pblock ? pblock->GetFloat(pb_intensity, t) : 0.0f,
+                         rendering_ ? renderInverse_ : nullptr);
+
   if (native_ && nativeSerial_ == frame_->serial && nativeHarmonics_ == harmonics &&
-      nativeView_ == view && (!view.valid() || nativeObjectToWorld_ == objectToWorld))
+      nativeView_ == view && (!view.valid() || nativeObjectToWorld_ == objectToWorld) &&
+      nativeFiltered_ == filter && nativeFromCamera_ == fromCamera && nativeGrade_ == grade)
     return native_;
 
   std::string error;
   FilteredSplats filtered;
-  if (view.valid())
+  if (filter)
     filtered = filterSplats(*frame_, objectToWorld, view);
-  Object *built =
-      buildNativePoints(*frame_, harmonics, view.valid() ? &filtered : nullptr, error);
+  Viewpoint viewpoint;
+  if (fromCamera)
+    viewpoint = viewpointOf(view, objectToWorld);
+  Object *built = buildNativePoints(*frame_, harmonics, filter ? &filtered : nullptr, grade,
+                                    fromCamera ? &viewpoint : nullptr, error);
   if (!built) {
     lastError_ = error;
     return nullptr;
@@ -254,8 +274,11 @@ Object *VGSCapture::nativeFrame(TimeValue t, bool harmonics) {
   nativeHarmonics_ = harmonics;
   nativeView_ = view;
   nativeObjectToWorld_ = objectToWorld;
+  nativeFiltered_ = filter;
+  nativeFromCamera_ = fromCamera;
+  nativeGrade_ = grade;
   ++nativeBuildCount_;
-  if (view.valid())
+  if (filter)
     ++filteredBuildCount_;
   return native_;
 }
@@ -306,6 +329,8 @@ void VGSCapture::beginRender(const RendParams *params) {
   rendering_ = true;
   ++renderCount_;
   renderView_ = view;
+  if (pblock && pblock->GetInt(pb_invert_view, GetCOREInterface()->GetTime()) != 0)
+    renderInverse_ = InverseViewTable::forFrameBuffer();
   NotifyDependents(FOREVER, PART_ALL, REFMSG_CHANGE);
 }
 
@@ -321,6 +346,7 @@ void VGSCapture::endRender() {
     return;
   rendering_ = false;
   renderView_ = {};
+  renderInverse_.reset();
   NotifyDependents(FOREVER, PART_ALL, REFMSG_CHANGE);
   releaseNative();
 }
@@ -467,7 +493,7 @@ int VGSCapture::nativeTest(TimeValue t, bool harmonics, MSTR &error) {
   }
   std::string why;
   const DWORD start = GetTickCount();
-  Object *object = buildNativePoints(*frame_, harmonics, nullptr, why);
+  Object *object = buildNativePoints(*frame_, harmonics, nullptr, SplatGrade(), nullptr, why);
   const int elapsed = int(GetTickCount() - start);
   if (!object) {
     error = fromUtf8(why.c_str());
@@ -491,7 +517,9 @@ INode *VGSCapture::snapshot(INode *node, TimeValue t, bool harmonics, MSTR &erro
     return nullptr;
   }
   std::string why;
-  Object *object = buildNativePoints(*frame_, harmonics, nullptr, why);
+  // As the viewport shows it: with the exposure, without the render's view transform.
+  const SplatGrade grade(pblock ? pblock->GetFloat(pb_intensity, t) : 0.0f);
+  Object *object = buildNativePoints(*frame_, harmonics, nullptr, grade, nullptr, why);
   if (!object) {
     error = fromUtf8(why.c_str());
     return nullptr;
@@ -608,7 +636,7 @@ bool VGSCapture::UpdatePerNodeItems(const MaxSDK::Graphics::UpdateDisplayContext
   // Nitrous would then draw it with order-independent transparency instead of the
   // item's own sorted blending.
   handle.SetVisibilityGroup(MaxSDK::Graphics::RenderItemVisible_Gizmo);
-  if (viewportRendering(context.GetDisplayTime()) == ViewportBox) {
+  if (viewportMode(context.GetDisplayTime()) == ViewportBox) {
     handle.SetCustomImplementation(new BoxRenderItem(captureBounds()));
   } else {
     if (!renderItem_)

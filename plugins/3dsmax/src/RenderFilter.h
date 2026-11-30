@@ -35,6 +35,21 @@ struct RenderView {
   bool operator==(const RenderView &other) const;
 };
 
+/** Where a render view looks from, in a capture's object space. */
+struct Viewpoint {
+  Point3 eye;              // the camera's position (perspective views)
+  Point3 forward;          // the direction it looks along (parallel views), unit
+  bool perspective = true;
+
+  /** @return The unit direction from the camera to `point`. */
+  Point3 directionTo(const Point3 &point) const {
+    return perspective ? Normalize(point - eye) : forward;
+  }
+};
+
+/** @return `view`'s viewpoint in the object space that `objectToWorld` places. */
+Viewpoint viewpointOf(const RenderView &view, const Matrix3 &objectToWorld);
+
 /** The view of a renderer's frame. */
 RenderView renderViewFrom(const RenderGlobalContext &context);
 

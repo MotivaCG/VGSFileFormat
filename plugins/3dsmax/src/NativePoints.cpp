@@ -12,7 +12,6 @@ namespace vgs {
 namespace {
 
 constexpr Class_ID EditablePointClassID(0x446648d7, 0x53c70ee2);
-constexpr float C0 = 0.28209479177387814f;
 
 /** The PointObject interface's descriptor, found once by name on Editable_Point's class. */
 FPInterfaceDesc *pointObjectDesc() {
@@ -103,6 +102,7 @@ FPValue &addParam(FPParams &params) {
 bool nativePointsAvailable() { return pointObjectDesc() != nullptr; }
 
 Object *buildNativePoints(const SplatFrame &frame, bool harmonics, const FilteredSplats *filtered,
+                          const SplatGrade &grade, const Viewpoint *viewpoint,
                           std::string &error) {
   FPInterfaceDesc *desc = pointObjectDesc();
   if (!desc) {
@@ -239,10 +239,52 @@ Object *buildNativePoints(const SplatFrame &frame, bool harmonics, const Filtere
         v.Load(TYPE_FLOAT, filtered ? filtered->opacities[i] : frame.radiance[i * 4 + 3]);
       }))
     return fail();
+  // The colours, graded. Seen from a known viewpoint, the harmonics are evaluated for it and
+  // not handed over; otherwise they go in as channels, turned to object axes and graded
+  // around the base colour to first order.
+  const bool viewed = viewpoint && harmonics && frame.shCoefficients > 0;
+  const int k = harmonics && !viewed ? frame.shCoefficients : 0;
+  const size_t count = frame.count;
+  std::vector<Color> colours(count);
+  std::vector<float> gradedSh;
+  if (k > 0)
+    gradedSh.resize(frame.sh.size());
+  const ShRotation &turn = captureToObjectSh();
+  for (size_t i = 0; i < count; ++i) {
+    Color base;
+    if (viewed) {
+      const float *p = &frame.positions[i * 3];
+      const Point3 direction = objectToCapture(viewpoint->directionTo(Point3(p[0], p[1], p[2])));
+      splatColour(frame, i, direction, &base.r);
+    } else {
+      const float *r = &frame.radiance[i * 4];
+      base = Color(0.5f + ShC0 * r[0], 0.5f + ShC0 * r[1], 0.5f + ShC0 * r[2]);
+    }
+    colours[i] = grade.apply(base);
+    if (gradedSh.empty())
+      continue;
+    const ColourJacobian slope = grade.jacobian(base);
+    for (int j = 0; j < k; ++j) {
+      float turned[3] = {0, 0, 0};
+      for (int m = 0; m < k; ++m) {
+        const float weight = turn[j][m];
+        if (weight == 0)
+          continue;
+        const float *in = &frame.sh[(size_t(m) * count + i) * 3];
+        for (int c = 0; c < 3; ++c)
+          turned[c] += weight * in[c];
+      }
+      float *out = &gradedSh[(size_t(j) * count + i) * 3];
+      for (int c = 0; c < 3; ++c)
+        out[c] = slope.m[c][0] * turned[0] + slope.m[c][1] * turned[1] +
+                 slope.m[c][2] * turned[2];
+    }
+  }
+  const std::vector<float> &sh = gradedSh;
+
   if (!setChannel(colour, [&](FPValue &v, size_t i) {
-        const float *r = &frame.radiance[i * 4];
-        AColor value(std::max(0.0f, 0.5f + C0 * r[0]), std::max(0.0f, 0.5f + C0 * r[1]),
-                     std::max(0.0f, 0.5f + C0 * r[2]), 1.0f);
+        const Color &c = colours[i];
+        AColor value(std::max(0.0f, c.r), std::max(0.0f, c.g), std::max(0.0f, c.b), 1.0f);
         v.Load(TYPE_FRGBA_BV, &value);
       }))
     return fail();
@@ -262,7 +304,6 @@ Object *buildNativePoints(const SplatFrame &frame, bool harmonics, const Filtere
 
   // Harmonics: one F32 channel per coefficient and colour, in the PLY's planar order
   // (all of red's coefficients, then green's, then blue's), as the PLY importer leaves them.
-  const int k = harmonics ? frame.shCoefficients : 0;
   if (k > 0) {
     const int f32 = addChannel.enumCode(1, _M("F32"));
     for (int c = 0; c < 3; ++c)
@@ -306,9 +347,8 @@ Object *buildNativePoints(const SplatFrame &frame, bool harmonics, const Filtere
           if (!done || channel < 0)
             return fail();
         }
-        const size_t count = frame.count;
         if (!setChannel(channel, [&](FPValue &v, size_t i) {
-              v.Load(TYPE_FLOAT, frame.sh[(size_t(j) * count + i) * 3 + size_t(c)]);
+              v.Load(TYPE_FLOAT, sh[(size_t(j) * count + i) * 3 + size_t(c)]);
             }))
           return fail();
       }

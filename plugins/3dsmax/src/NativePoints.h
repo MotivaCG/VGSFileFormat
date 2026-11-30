@@ -15,6 +15,7 @@
 
 #include "CapturePlayer.h"
 #include "RenderFilter.h"
+#include "SplatColour.h"
 
 #include <string>
 
@@ -28,9 +29,18 @@ bool nativePointsAvailable();
 /**
  * A new Editable_Point holding `frame` as Gaussian splats, owned by the caller; null with
  * `error` set when the Points system is missing or a call fails. `filtered`, when given,
- * replaces the frame's scales and opacities (see RenderFilter.h).
+ * replaces the frame's scales and opacities (see RenderFilter.h); `grade` applies to the
+ * colours (see SplatColour.h).
+ *
+ * With `viewpoint`, the harmonics are evaluated for it, as the rasterizer does, and only
+ * the resulting colours are handed over. Without it they go in as `GS-f_rest` channels for
+ * the renderer to evaluate per ray, turned from capture axes to object axes (Arnold
+ * evaluates them in object axes; left in capture axes, as Max's PLY importer leaves them,
+ * view-dependent colour comes out wrong: blue tints, washed-out eyes) and graded around
+ * the base colour to first order.
  */
 Object *buildNativePoints(const SplatFrame &frame, bool harmonics, const FilteredSplats *filtered,
+                          const SplatGrade &grade, const Viewpoint *viewpoint,
                           std::string &error);
 
 } // namespace vgs

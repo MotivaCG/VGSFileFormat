@@ -19,8 +19,8 @@
         viewport.setType #view_persp_user
         local c = VGSCapture()
         c.file = capturePath
-        c.viewportRendering = #plugin -- Plugin first; Native, Sparse and Box at the end
-        say ("modes by name: " + c.viewportRendering as string + " " + c.loop as string)
+        c.viewportMode = #plugin -- Plugin first; Native, Sparse and Box at the end
+        say ("modes by name: " + c.viewportMode as string + " " + c.loop as string)
         say ("describe: " + (substituteString (VGSTools.describe c) "\r\n" " | "))
         sliderTime = 10f
         classOf c
@@ -86,7 +86,7 @@
         ColorPipelineMgr.Mode = cmMode
         completeRedraw()
         -- Viewport Rendering: Native (Max's own splats) and Box.
-        c.viewportRendering = #native
+        c.viewportMode = #native
         sliderTime = 10
         completeRedraw()
         local dibNative = gw.getViewportDib()
@@ -97,7 +97,7 @@
         local t2 = timestamp()
         for f = 0 to 30 do (sliderTime = f; completeRedraw())
         say ("native without harmonics: 31 frames in " + (timestamp() - t2) as string + " ms, stats " + VGSTools.renderStats c + ", frame 30: " + (VGSTools.frameAt c 30f))
-        c.viewportRendering = #sparse
+        c.viewportMode = #sparse
         sliderTime = 10
         completeRedraw()
         local dibSparse = gw.getViewportDib()
@@ -107,7 +107,7 @@
         local t4 = timestamp()
         for f = 0 to 60 do (sliderTime = f; completeRedraw())
         say ("sparse: 61 frames in " + (timestamp() - t4) as string + " ms, frame 20: " + (VGSTools.frameAt c 20f))
-        c.viewportRendering = #box
+        c.viewportMode = #box
         sliderTime = 10
         completeRedraw()
         local dibBox = gw.getViewportDib()
@@ -117,7 +117,7 @@
         local t3 = timestamp()
         for f = 0 to 60 do (sliderTime = f; completeRedraw())
         say ("box: 61 frames in " + (timestamp() - t3) as string + " ms, " + (VGSTools.frameAt c 20f))
-        c.viewportRendering = #plugin
+        c.viewportMode = #plugin
     )
     catch (say ("failed: " + getCurrentException()))
     say "done"

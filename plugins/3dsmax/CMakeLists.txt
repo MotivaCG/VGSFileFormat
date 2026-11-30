@@ -78,6 +78,8 @@ add_library(vgs_3dsmax SHARED
     src/NativePoints.h
     src/RenderFilter.cpp
     src/RenderFilter.h
+    src/SplatColour.cpp
+    src/SplatColour.h
     src/InfoPanel.cpp
     src/InfoPanel.h
     src/VGSImport.cpp

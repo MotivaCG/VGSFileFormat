@@ -19,13 +19,6 @@ namespace {
 /** Floats per instance record: colour rgba, centre xyz, covariance xx xy xz, yy yz zz. */
 constexpr size_t RecordFloats = 13;
 
-constexpr float C0 = 0.28209479177387814f;
-constexpr float C1 = 0.4886025119029199f;
-constexpr float C2[5] = {1.0925484305920792f, -1.0925484305920792f, 0.31539156525252005f,
-                         -1.0925484305920792f, 0.5462742152960396f};
-constexpr float C3[7] = {-0.5900435899266435f, 2.890611442640554f, -0.4570457994644658f,
-                         0.3731763325901154f,  -0.4570457994644658f, 1.445305721320277f,
-                         -0.5900435899266435f};
 
 void toFloats(const Matrix44 &m, float out[16]) {
   for (int r = 0; r < 4; ++r)
@@ -97,44 +90,6 @@ void radixSort(std::vector<uint32_t> &keys, std::vector<uint32_t> &order,
     }
     keys.swap(keyScratch);
     order.swap(orderScratch);
-  }
-}
-
-/** The colour of splat `i` seen along `d` (unit, capture frame), spherical harmonics included. */
-void evaluateSh(const SplatFrame &f, size_t i, const float d[3], float rgb[3]) {
-  const size_t n = f.count;
-  const int k = f.shCoefficients;
-  const float x = d[0], y = d[1], z = d[2];
-  float basis[15];
-  int terms = 0;
-  if (k >= 3) {
-    basis[0] = -C1 * y, basis[1] = C1 * z, basis[2] = -C1 * x;
-    terms = 3;
-  }
-  if (k >= 8) {
-    const float xx = x * x, yy = y * y, zz = z * z;
-    basis[3] = C2[0] * x * y;
-    basis[4] = C2[1] * y * z;
-    basis[5] = C2[2] * (2 * zz - xx - yy);
-    basis[6] = C2[3] * x * z;
-    basis[7] = C2[4] * (xx - yy);
-    terms = 8;
-    if (k >= 15) {
-      basis[8] = C3[0] * y * (3 * xx - yy);
-      basis[9] = C3[1] * x * y * z;
-      basis[10] = C3[2] * y * (4 * zz - xx - yy);
-      basis[11] = C3[3] * z * (2 * zz - 3 * xx - 3 * yy);
-      basis[12] = C3[4] * x * (4 * zz - xx - yy);
-      basis[13] = C3[5] * z * (xx - yy);
-      basis[14] = C3[6] * x * (xx - 3 * yy);
-      terms = 15;
-    }
-  }
-  for (int c = 0; c < 3; ++c) {
-    float value = C0 * f.radiance[i * 4 + c] + 0.5f;
-    for (int t = 0; t < terms; ++t)
-      value += basis[t] * f.sh[(size_t(t) * n + i) * 3 + size_t(c)];
-    rgb[c] = value;
   }
 }
 
@@ -260,11 +215,10 @@ void SplatRenderItem::rebuild(const SplatFrame &f, const float wv[16], const flo
         // The harmonics are in capture axes: evaluate them along the view direction there.
         const Point3 direction =
             objectToCapture(Normalize(Point3(p[0] - eye[0], p[1] - eye[1], p[2] - eye[2])));
-        const float d[3] = {direction.x, direction.y, direction.z};
-        evaluateSh(f, i, d, r);
+        splatColour(f, i, direction, r);
       } else {
         for (int c = 0; c < 3; ++c)
-          r[c] = C0 * f.radiance[i * 4 + c] + 0.5f;
+          r[c] = ShC0 * f.radiance[i * 4 + c] + 0.5f;
       }
       r[3] = f.radiance[i * 4 + 3];
       r[4] = p[0], r[5] = p[1], r[6] = p[2];
@@ -323,7 +277,7 @@ void SplatRenderItem::Display(DrawContext &drawContext) {
   effect_.SetMatrixParameter(_M("gProjection"), fromFloats(proj));
   effect_.SetFloat4Parameter(_M("gViewport"), Point4(width, height, 1.0f / width, 1.0f / height));
   effect_.SetFloat4Parameter(_M("gOptions"),
-                             Point4(frame->antialiased ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f));
+                             Point4(frame->antialiased ? 1.0f : 0.0f, settings.gain, 0.0f, 0.0f));
   const BlendState blendBefore = device.GetBlendState();
   const DepthStencilState depthBefore = device.GetDepthStencilState();
   const RasterizerState rasterBefore = device.GetRasterizerState();

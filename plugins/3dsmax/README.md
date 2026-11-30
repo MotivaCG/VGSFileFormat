@@ -5,7 +5,7 @@ timeline. The same player as the other integrations (`plugins/vgsbridge`, compil
 `VGSBRIDGE_STATIC`) decodes ahead of the playhead; what is particular to Max is how the
 frames are drawn and rendered:
 
-- **Viewport**: Viewport Rendering picks who draws it. **VGS Plugin** (the default): a
+- **Viewport**: the Viewport rollout's Mode picks who draws it. **VGS Plugin** (the default): a
   splat renderer of its own, a Nitrous custom render item (`src/SplatRenderItem.cpp`,
   effect in `src/SplatShader.h`), about 30 fps, looking as Native does without its
   speckle. **Native**: the object evaluates to an Editable_Point of the instant, Max's own
@@ -15,13 +15,18 @@ frames are drawn and rendered:
   how it moves. **Box**: only the capture's bounding box, nothing decoded.
 - **Render**: between Max's pre- and post-render notifications the object evaluates to an
   Editable_Point holding the instant as Max's own Gaussian splats (`src/NativePoints.cpp`),
-  always with every splat, its harmonics and, when the capture has them, its normals
-  (the `InstanceNormal` channel); Arnold and V-Ray render it. Render Splats (Capture
-  rollout) picks how: **Filtered**, the default, filters them for the render camera
+  always with every splat, its harmonics as the Rendering rollout's Harmonics says
+  (below) and, when the capture has them, its normals
+  (the `InstanceNormal` channel); Arnold and V-Ray render it. The Rendering rollout's
+  Splats picks how: **Filtered**, the default, filters them for the render camera
   (`src/RenderFilter.cpp`), since ray tracers draw them as stored, without the
   rasterizer's 0.3-pixel low-pass filter and anti-aliasing opacity compensation the
   capture was trained with, and thin splats come out as streaks; **Original** hands them
-  over as stored: sharper, with those streaks. That needs 3ds Max 2027.3 with the
+  over as stored: sharper, with those streaks. **Intensity (EV)** (same rollout) scales the light the splats give off, in the viewport and in renders: each +1 doubles
+  it. **Invert View Transform**, on by default, puts the inverse of the frame buffer's
+  display and view transform (ACES by default) into the render's splat colours
+  (`src/SplatColour.cpp`), so that renders show the capture as captured, as the viewport
+  does; off, its tone curve darkens the mid-tones. That needs 3ds Max 2027.3 with the
   Advanced Modeling package (the Points system); without it the viewport still works and
   renders show nothing.
 
@@ -45,6 +50,7 @@ src/
   BoxRenderItem.*     the bounding box drawn in Box mode
   NativePoints.*      a frame as an Editable_Point through Function Publishing
   RenderFilter.*      the rasterizer's screen-space filter baked into the splats for a render camera
+  SplatColour.*       exposure, and the inverse of the frame buffer's view transform for renders
   InfoPanel.*         the logo of the VGS Info rollout (logo.png, drawn with GDI+)
   VGSImport.cpp       File > Import for .vgs / .pgs
   VGSTools.cpp        VGSTools, a MAXScript interface for scripts and tests
@@ -79,7 +85,10 @@ not, silently.
 - **Capture** rollout: Open Capture (another file at any time), Reload, Fit Scene, Phase
   (the point of the capture shown at frame 0), Speed, Loop (From Capture / No Loop / Loop /
   Ping-Pong). Looping is the Houdini plugin's.
-- **Viewport** rollout: Rendering (VGS Plugin / Native / Sparse / Box, above), Harmonics
+- **Rendering** rollout: Intensity (EV), in the viewport and in renders; Splats (Filtered /
+  Original), Harmonics (From Camera / Per Ray / Off) and Invert View Transform, in renders
+  (above and below). Each control has a tooltip.
+- **Viewport** rollout: Mode (VGS Plugin / Native / Sparse / Box, above), Harmonics
   and Off While Playing. Every splat is drawn at its own size (Sparse aside).
 - **VGS Info** rollout, last: the logo and what the capture says about itself (title,
   author and studio, project and take, copyright, duration and frames, splats and SH
@@ -89,11 +98,13 @@ not, silently.
 - `VGS_SLOTS`, `VGS_THREADS`, `VGS_PLAYBACK_WAIT_MS`: as in the other integrations.
 
 MAXScript: the class is `VGSCapture`; its parameters are `file`, `phase`,
-`speed`, `harmonics`, `harmonicsOffWhilePlaying`, and,
-by name (the mixin interface `VGSCaptureModes`), `viewportRendering` (`#plugin`,
+`speed`, `harmonics`, `harmonicsOffWhilePlaying`, `intensityEV`, `invertViewTransform`, and,
+by name (the mixin interface `VGSCaptureModes`), `viewportMode` (`#plugin`,
 `#native`, `#sparse`, `#box`), `loop` (`#fromCapture`, `#noLoop`, `#loop`,
-`#pingPong`) and `renderSplats` (`#filtered`, `#original`); the parameter block holds
-those three as `viewportRenderingIndex`, `loopIndex` and `renderSplatsIndex`. Parameter IDs are saved with scenes and never reused (`src/CaptureParams.h`).
+`#pingPong`), `renderSplats` (`#filtered`, `#original`) and `renderHarmonics`
+(`#fromCamera`, `#perRay`, `#off`); the parameter block holds those four as
+`viewportModeIndex`, `loopIndex`, `renderSplatsIndex` and `renderHarmonicsIndex`. Parameter IDs are
+saved with scenes and never reused (`src/CaptureParams.h`).
 In Native and Sparse, `classOf node` is `Editable_Point` (the evaluated object): find
 captures with `classOf node.baseObject`. `VGSTools` (see `src/VGSTools.cpp`) has `describe`, `frameAt`, `nativeTest`, `renderStats` and
 `snapshot`, which makes an Editable_Point node of one instant, for Max's own splat tools.
@@ -151,8 +162,22 @@ $env:VGS_TEST_CAPTURE = "D:\...\boxingfull.vgs"; $env:VGS_TEST_OUT = "D:\...\out
   centres, and the bounding box when nothing is loaded.
 - While a render runs, the viewport shows Max's native splats (the same evaluation feeds
   both); it goes back when the render ends.
-- Harmonics at render: written as `GS-f_rest_<k>` channels in the PLY importer's order and
-  frame. Whether Arnold evaluates them in that frame is not verified.
+- Harmonics at render (Rendering rollout, Harmonics). **From Camera**, the default:
+  evaluated per splat along its direction from the render camera, as the rasterizer does,
+  and handed over as the splat's colour only; exact for the camera, with the view
+  transform's inverse applied exactly, but reflections and refractions see the camera's
+  colours. **Per Ray**: handed over as `GS-f_rest_<k>` channels, in the PLY importer's
+  order, for the renderer to evaluate along every ray; the inverse is applied to them to
+  first order, and building takes longer (24 more channels: about 235 ms against 50 ms for
+  200k splats). **Off**: the base colour only. From Camera falls back to Per Ray without
+  a perspective render camera. Native and Sparse viewports and `VGSTools.snapshot` write
+  the channels.
+- The channels are turned from capture axes to object axes (`captureToObjectSh`, a fixed
+  block-diagonal rotation per SH band, fitted once). Max's PLY importer leaves them in the
+  file's axes, and Arnold evaluates them in object axes, node rotation included: left
+  unturned, view-dependent colour comes out wrong (seen 2026-11-30 on
+  andreavictor_normals.pgs: blue hair, washed-out eyes, with the node rotated or not, with
+  normals or without). Turned, Arnold matches From Camera. V-Ray's axes are not verified.
 - Colours at render are 0.5 + C0 * DC without clamping above 1; the PLY importer clamps.
 - The render camera and resolution come from the render's parameters when it starts (the
   active viewport when it has no camera); renderers read the scene before their per-frame
@@ -165,8 +190,20 @@ $env:VGS_TEST_CAPTURE = "D:\...\boxingfull.vgs"; $env:VGS_TEST_OUT = "D:\...\out
   filter, so its renders come out slightly softer than the viewport. Baking only the opacity
   for it removes the double widening but makes V-Ray renders tens of times slower (6 s to
   130-450 s on boxingfull.vgs), so it is not done.
-- Renders go through the scene's view transform (ACES by default), which the viewport's
-  splats skip: whites come out at about 80 %.
+- Renders go through the frame buffer's view transform (ACES by default), which the
+  viewport's splats skip: without Invert View Transform, whites come out at about 80 % and
+  the mid-tones darker. The inverse is taken from Max's colour management when the render
+  starts (`IColorPipelineMgr::GetDefaultViewingPipeline` for the frame buffer, inverted,
+  then to linear sRGB), tabulated on a 33³ grid, and applied to each splat's colour; the
+  harmonics follow to first order. The renderers blend splats before decoding them, so it
+  is exact where one colour dominates a pixel and approximate where different colours mix.
+  Near white the inverse grows steeply (16.3 for ACES at display white; 0.30 at mid grey
+  against sRGB's 0.21); it is capped at 4 in linear so that thin white splats blended with
+  dark ones do not glow. Unmanaged colour management, or a view that only encodes sRGB,
+  leaves nothing to invert. Measured in Arnold on boxingfull.vgs (2026-11-30, inside the
+  silhouette, against the viewport): RMS 25.4 without, 14.6 with, the median 77 and 108
+  against the viewport's 98. Arnold seems to clip splat colours at 1, so its whites stay
+  at about 80 % (207 against 249 at the 99th percentile); V-Ray clips only below 0.
 
 ## What is left
 

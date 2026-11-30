@@ -29,7 +29,9 @@ namespace vgs {
 
 struct DisplaySettings {
   bool harmonics = true; // evaluate the frame's harmonics for the view
-  bool operator==(const DisplaySettings &) const = default;
+  float gain = 1.0f;     // exposure as a linear gain, 2^EV
+  /** Whether the uploaded records still hold: the gain is a shader constant. */
+  bool operator==(const DisplaySettings &other) const { return harmonics == other.harmonics; }
 };
 
 class SplatRenderItem : public MaxSDK::Graphics::ICustomRenderItem {

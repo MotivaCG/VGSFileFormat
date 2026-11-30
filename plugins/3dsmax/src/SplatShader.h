@@ -19,7 +19,13 @@ inline const char *SplatEffectSource = R"HLSL(
 float4x4 gWorldView;
 float4x4 gProjection;
 float4 gViewport;      // width, height in pixels, then 1 / width, 1 / height
-float4 gOptions;       // x: anti-aliased capture
+float4 gOptions;       // x: anti-aliased capture, y: exposure as a linear gain
+float3 srgbToLinear(float3 c) {
+    return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4);
+}
+float3 linearToSrgb(float3 c) {
+    return c <= 0.0031308 ? 12.92 * c : 1.055 * pow(c, 1.0 / 2.4) - 0.055;
+}
 struct VertexIn {
     float2 corner : POSITION;
     float4 colour : COLOR0;
@@ -87,8 +93,12 @@ VertexOut SplatVS(VertexIn IN) {
     float2 ndc = pixels / (0.5 * gViewport.xy);
     OUT.position = float4(clip.xy + ndc * clip.w, clip.z, clip.w);
     OUT.offset = IN.corner * 3.0;
-    // Display-referred colours: the gizmo stage shows them unchanged.
-    OUT.colour = float4(saturate(IN.colour.rgb), alpha);
+    // Display-referred colours: the gizmo stage shows them unchanged. The exposure scales
+    // the light each splat gives off.
+    float3 rgb = max(IN.colour.rgb, 0.0);
+    if (gOptions.y != 1.0)
+        rgb = linearToSrgb(srgbToLinear(rgb) * gOptions.y);
+    OUT.colour = float4(saturate(rgb), alpha);
     return OUT;
 }
 

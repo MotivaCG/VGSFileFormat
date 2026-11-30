@@ -9,6 +9,7 @@
 #include "CaptureParams.h"
 #include "CapturePlayer.h"
 #include "RenderFilter.h"
+#include "SplatColour.h"
 #include "SplatRenderItem.h"
 #include "plugin.h"
 
@@ -79,12 +80,14 @@ public:
                           MaxSDK::Graphics::IRenderItemContainer &items) override;
 
   // ICaptureModes
-  int scriptViewportRendering() override { return intParam(pb_viewport_mode); }
-  void setScriptViewportRendering(int mode) override { setIntParam(pb_viewport_mode, mode); }
+  int scriptViewportMode() override { return intParam(pb_viewport_mode); }
+  void setScriptViewportMode(int mode) override { setIntParam(pb_viewport_mode, mode); }
   int scriptLoop() override { return intParam(pb_loop); }
   void setScriptLoop(int mode) override { setIntParam(pb_loop, mode); }
   int scriptRenderSplats() override { return intParam(pb_render_splats); }
   void setScriptRenderSplats(int mode) override { setIntParam(pb_render_splats, mode); }
+  int scriptRenderHarmonics() override { return intParam(pb_render_harmonics); }
+  void setScriptRenderHarmonics(int mode) override { setIntParam(pb_render_harmonics, mode); }
 
   // Rollout commands
   /** Re-reads the capture file, for when it has been written again. */
@@ -119,7 +122,7 @@ private:
   /** Opens the capture file if it changed and fetches the frame for time `t`. */
   void update(TimeValue t);
   Box3 captureBounds();
-  ViewportRendering viewportRendering(TimeValue t) const;
+  ViewportMode viewportMode(TimeValue t) const;
   int intParam(ParamID id);
   void setIntParam(ParamID id, int value);
 
@@ -141,13 +144,17 @@ private:
   MaxSDK::Graphics::RefPtr<SplatRenderItem> renderItem_;
   bool rendering_ = false;
   RenderView renderView_;
+  std::shared_ptr<const InverseViewTable> renderInverse_; // the frame buffer's, while rendering
 
   Object *native_ = nullptr;         // the Editable_Point handed to the pipeline
   Object *previousNative_ = nullptr; // the one before, which the pipeline may still hold
   uint64_t nativeSerial_ = 0;
   bool nativeHarmonics_ = false;
-  RenderView nativeView_;          // the view the native splats were filtered for
+  RenderView nativeView_;          // the render view the native splats were built for
   Matrix3 nativeObjectToWorld_;
+  bool nativeFiltered_ = false;
+  bool nativeFromCamera_ = false;
+  SplatGrade nativeGrade_;
 
   std::string lastError_;
   int renderCount_ = 0;
