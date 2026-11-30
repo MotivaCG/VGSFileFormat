@@ -169,6 +169,7 @@ public:
     size_t colourCacheBytes() const {return colourBytes_;}
     size_t colourCacheFrames() const {return colours_.size();}
     size_t despillEvaluations() const {return despillEvaluations_;}
+    size_t bakeEvaluations() const {return bakeEvaluations_;} // frames Bake cache computed
     void setColourCacheBudget(size_t bytes);
     // Weak references to existing masks: no cache snapshot or full-frame copy is retained.
     static std::function<bool(int,const std::vector<uint8_t> &,std::vector<uint8_t> &)> exportVisibilityLookup(const Project &);
@@ -282,13 +283,16 @@ private:
     QByteArray colourKey_;
     std::map<ColourId,Colour> colours_;
     std::list<ColourId> colourOrder_;
-    size_t colourBytes_=0,despillEvaluations_=0,colourBudget_=ColourBudget;
+    size_t colourBytes_=0,despillEvaluations_=0,bakeEvaluations_=0,colourBudget_=ColourBudget;
     void clearColours();
     size_t evictColour();
     void applyDespill(RenderFrame &,const CompiledModifiers &,bool keep);
     void clearVisibility(int context=-1);
     bool cachedVisibility(RenderFrame &frame,const Project &project,int context);
     void keepVisibility(const RenderFrame &frame,const Project &project,int context);
+    // Whether playing `frame` would be answered from the cache alone: Bake cache skips it.
+    bool baked(int frame,const Project &project);
+    bool bakedSource(int frame,const QVector<Modifier> &stack,int context);
     FramePtr morphFrame(double time, bool sh, const Project &project);
     // The Loop morph fitted last, and what it was fitted for.
     std::unique_ptr<loopmorph::Morph> morph_;

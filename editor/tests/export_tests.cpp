@@ -845,6 +845,26 @@ private slots:
         worker.cancelPrecalculate(103);worker.precalculate(project,1,103);QCOMPARE(finished.back()[0].toInt(),0);QVERIFY(finished.back()[3].toString().isEmpty());
         worker.precalculate(project,2,104);QVERIFY(!finished.back()[3].toString().isEmpty());
     }
+    void bakingAgainComputesOnlyWhatChanged() {
+        using namespace previewmemory;
+        QTemporaryDir dir;const auto path=dir.filePath("rebake.vgs");sourceFile(path,5);
+        CaptureWorker worker(nullptr,[] {return Snapshot{32*GiB,16*GiB,64*GiB,32*GiB,true,false};});worker.open(path,1,true);
+        QSignalSpy finished(&worker,&CaptureWorker::cacheFinished);
+        Project project;project.modifiers.clear();project.in=0;project.out=4/25.;
+        Modifier purge;purge.type=ModifierType::PurgeIsolated;purge.isolation={4,1200};Modifier morph;morph.type=ModifierType::LoopMorph;morph.morphSeconds=.08;
+        Modifier colour;colour.type=ModifierType::Colour;colour.colourDespill=Modifier::DespillAlways;colour.colourRecoverSkin=false;
+        project.modifiers={purge,morph,colour};
+        worker.precalculate(project,1,301);QCOMPARE(worker.bakeEvaluations(),size_t(7));QCOMPARE(finished.back()[0].toInt(),7);
+        // Nothing changed: nothing is computed, and every frame counts as baked.
+        worker.precalculate(project,1,302);QCOMPARE(worker.bakeEvaluations(),size_t(7));QCOMPARE(finished.back()[0].toInt(),7);
+        // A longer morph: only its four frames.
+        project.modifiers[1].morphSeconds=.16;worker.precalculate(project,1,303);QCOMPARE(worker.bakeEvaluations(),size_t(11));
+        // Overlapping: frames 0 and 1 are kept, the morph's 2 and 3 computed, End not played.
+        project.modifiers[1].morphSeconds=-.08;worker.precalculate(project,1,304);QCOMPARE(finished.back()[1].toInt(),4);QCOMPARE(worker.bakeEvaluations(),size_t(13));
+        worker.precalculate(project,1,305);QCOMPARE(worker.bakeEvaluations(),size_t(13));
+        // The colour below the morph changes every frame.
+        project.modifiers[2].colourDespillStrength=.5;worker.precalculate(project,1,306);QCOMPARE(worker.bakeEvaluations(),size_t(17));
+    }
     void morphEditsPreserveUpstreamVisibilityAndCacheCanBeDisabled() {
         using namespace previewmemory;
         QTemporaryDir dir;const auto path=dir.filePath("dependencies.vgs");sourceFile(path,5);

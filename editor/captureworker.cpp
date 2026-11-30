@@ -381,12 +381,18 @@ void markDespilled(RenderFrame &out,const CaptureSettings &settings) {
 }
 }
 #endif
+namespace {
+// What the despilled colours kept for a frame were computed with.
+QByteArray despillKey(const CompiledModifiers &m) {
+    return QJsonDocument(QJsonObject{{"strength",m.despillStrength},{"gain",m.greenGain},
+        {"chroma",m.viewChroma},{"skin",m.recoverSkin},{"fringe",m.removeFringe}}).toJson(QJsonDocument::Compact);
+}
+}
 void CaptureWorker::applyDespill(RenderFrame &out,const CompiledModifiers &modifiers,bool keep) {
 #ifndef VGS_VIEWER
     CaptureSettings settings;settings.despillStrength=modifiers.despillStrength;settings.greenGain=modifiers.greenGain;
     settings.viewChromaScale=modifiers.viewChroma;settings.recoverSkin=modifiers.recoverSkin;settings.removeFringe=modifiers.removeFringe;
-    const auto key=QJsonDocument(QJsonObject{{"strength",settings.despillStrength},{"gain",settings.greenGain},
-        {"chroma",settings.viewChromaScale},{"skin",settings.recoverSkin},{"fringe",settings.removeFringe}}).toJson(QJsonDocument::Compact);
+    const auto key=despillKey(modifiers);
     if (key!=colourKey_) {clearColours();colourKey_=key;}
     const ColourId id{out.seconds,out.chunkIndex,out.coefficients};
     const auto hit=colours_.find(id);
@@ -459,6 +465,43 @@ void CaptureWorker::keepVisibility(const RenderFrame &out,const Project &project
         const auto oldest=visibility_.find(visibilityOrder_.front());visibilityOrder_.pop_front();
         if (oldest!=visibility_.end()) {visibilityBytes_-=oldest->second.bytes();--visibilityStageFrames_[oldest->first.second];visibilityStageBytes_[oldest->first.second]-=oldest->second.bytes();if (!oldest->first.second) forgetExportVisibility(oldest->first.first);visibility_.erase(oldest);}
     }
+}
+// A source frame `processed` with `stack` in `context` would take from the cache whole: its
+// visibility mask when the stack removes splats, its despilled colours when it despills.
+bool CaptureWorker::bakedSource(int frame,const QVector<Modifier> &stack,int context) {
+    const CompiledModifiers m(stack);
+    // As `frame` reads it, and the caches key it.
+    const double seconds=std::clamp(frame/info_.fps,0.0,std::max(0.0,info_.duration-1e-7));
+    const bool masks=!m.prunes.isEmpty() || !m.erased.empty() || !m.isolations.isEmpty() || (m.despillPreview && !m.greens.isEmpty());
+    if (masks && !visibility_.count({int(std::lround(seconds*info_.fps)),context})) return false;
+#ifndef VGS_VIEWER
+    if (m.despillPreview) {
+        if (colourKey_!=despillKey(m)) return false;
+        const auto hit=colours_.lower_bound({seconds,size_t(0),std::numeric_limits<int>::min()});
+        if (hit==colours_.end() || std::get<0>(hit->first)!=seconds) return false;
+    }
+#endif
+    return true;
+}
+bool CaptureWorker::baked(int frame,const Project &project) {
+    const double fps=info_.fps;double fraction=0;int source=0;
+    auto unerased=[](QVector<Modifier> stack) {
+        for (qsizetype i=0;i<std::as_const(stack).size();++i) if (std::as_const(stack)[i].showErased) stack[i].showErased=false;
+        return stack;
+    };
+    if (!project.inMorph(frame/fps,fps,&fraction,&source)) return bakedSource(frame,project.modifiersAtFrame(frame),0);
+    // A Loop morph's frame: its shape, the visibility below it and, overlapping, the
+    // capture's frames it carries along.
+    const int endFrame=int(std::lround(project.out*fps)),startFrame=int(std::lround(project.in*fps));
+    const bool overlaps=project.morphOverlaps();const size_t back=size_t(endFrame-source);
+    if (!morph_ || morphKey_!=project.previewMorphKey+":1" || !morph_->hasCachedShape(fraction,overlaps ? back : 0)) return false;
+    if (!CompiledModifiers(project.modifiersBelowMorph(endFrame)).isolations.isEmpty() && !visibility_.count({frame,2})) return false;
+    if (overlaps) {
+        if (!bakedSource(source,unerased(project.modifiersAboveMorph(source)),1)) return false;
+        const int lead=startFrame-int(back);
+        if (project.morphLeadsIn(fps) && !bakedSource(lead,unerased(project.modifiersAboveMorph(lead)),1)) return false;
+    }
+    return true;
 }
 size_t CaptureWorker::Visibility::bytes() const {return sizeof(Visibility)+sizeof(ExportVisibilityMask)+(mask ? mask->runs.capacity()*sizeof(uint32_t) : 0)+prune.size()*sizeof(PruneStats)+160;}
 const std::vector<float> &CaptureWorker::pruneScores(size_t chunk) {
@@ -808,7 +851,9 @@ void CaptureWorker::precalculate(Project project,quint64 generation,quint64 requ
         QElapsedTimer progress;progress.start();
         for (int f=first;f<=last && cancelCacheRequest_.load()!=request;++f) {
             relieveMemoryPressure();
-            {const auto frame=evaluate(f/info_.fps,true,project);}
+            // What is still kept from before - every frame a Loop morph's edit leaves alone,
+            // say - is not decoded and computed again.
+            if (!baked(f,project)) {const auto frame=evaluate(f/info_.fps,true,project);++bakeEvaluations_;}
             ++done;
             if (progress.elapsed()>=80 || done==total) {emit cacheProgress(done,total,generation,request);progress.restart();}
         }

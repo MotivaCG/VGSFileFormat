@@ -753,7 +753,7 @@ void MainWindow::buildUi() {
     button(QStyle::SP_MediaSeekBackward, tr("Pause and step back one frame within the range (Left Arrow; Shift: ten)."), [this] { stepFrames(-1); })->setIcon(frameStepIcon(false));
     playButton_ = button(QStyle::SP_MediaPlay, tr("Play / pause (Space)"), [this] { play(!playback_.isActive()); });playButton_->setObjectName("playPause");
     button(QStyle::SP_MediaSeekForward, tr("Pause and step forward one frame within the range (Right Arrow; Shift: ten)."), [this] { stepFrames(1); })->setIcon(frameStepIcon(true));
-    button(QStyle::SP_MediaSkipForward, tr("Go to the playback range end (End, Down Arrow)."), [this] { play(false); setTime(project_.out, true); });
+    button(QStyle::SP_MediaSkipForward, tr("Go to the playback range end (End, Down Arrow)."), [this] { play(false); setTime(rangeEnd(), true); });
     transport->addSpacing(15); // 20 px including the group's normal 5 px gap.
     auto *bake=new QToolButton;bake->setObjectName("bakeCacheButton");bake->setDefaultAction(cacheAction_);bake->setFixedSize(34,30);bake->setIconSize({20,20});
     bake->setAccessibleName(tr("Bake cache"));transport->addWidget(bake);
@@ -1450,10 +1450,10 @@ void MainWindow::buildUi() {
     connect(viewport_,&Viewport::escapePressed,this,leaveModes);
     auto shortcut = [&](const QString &key,auto action) { auto *s = new QShortcut(QKeySequence(key),this); s->setAutoRepeat(false); connect(s,&QShortcut::activated,this,action); };
     shortcut("Home",[this] { play(false); setTime(project_.in,true); });
-    shortcut("End",[this] { play(false); setTime(project_.out,true); });
+    shortcut("End",[this] { play(false); setTime(rangeEnd(),true); });
     // With a Loop morph selected, Ctrl+Home/End/Space are its transport's; otherwise the timeline's.
     shortcut("Ctrl+Home",[this] { play(false); setTime(morphSelected() ? project_.morphStart(info_.fps) : project_.in,true); });
-    shortcut("Ctrl+End",[this] { play(false); setTime(morphSelected() ? project_.playbackEnd(info_.fps) : project_.out,true); });
+    shortcut("Ctrl+End",[this] { play(false); setTime(morphSelected() ? project_.playbackEnd(info_.fps) : rangeEnd(),true); });
     shortcut("Ctrl+Space",[this] { if (morphSelected()) toggleMorphPlay(MorphPlay::Morph); else play(!playback_.isActive()); });
     // Not Alt+Space: Windows opens the window's menu with it.
     shortcut("Shift+Space",[this] { if (morphSelected()) toggleMorphPlay(MorphPlay::Seam); });
@@ -1924,9 +1924,12 @@ void MainWindow::stepFrames(int frames) {
     play(false);
     setTime(std::clamp(project_.time+frames/info_.fps,project_.in,project_.timelineEnd(info_.fps)),true);
 }
+// The range's last frame played: End, or with an overlapping Loop morph the frame before it,
+// End standing for Start there.
+double MainWindow::rangeEnd() const {return project_.morphOverlaps() ? project_.playbackEnd(info_.fps) : project_.out;}
 void MainWindow::keyPressEvent(QKeyEvent *event) {
     if (loaded_ && !(event->modifiers() & ~Qt::KeypadModifier) && (event->key()==Qt::Key_Up || event->key()==Qt::Key_Down)) {
-        play(false);setTime(event->key()==Qt::Key_Up ? project_.in : project_.out,true);return;
+        play(false);setTime(event->key()==Qt::Key_Up ? project_.in : rangeEnd(),true);return;
     }
     QMainWindow::keyPressEvent(event);
 }

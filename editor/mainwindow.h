@@ -156,6 +156,7 @@ private:
     // stand there. `last`: the capture's last frame, in seconds.
     static std::pair<double,double> timeBounds(const Project &project,double fps,double last);
     std::pair<double,double> timeBounds() const;
+    double rangeEnd() const;
     // `frames` on (stopping at the range's ends) and to its first or last frame: the arrow keys.
     void stepFrames(int frames);
     // A frame from a timeline field; `tail` lets it reach the Loop morph's frames after End.
