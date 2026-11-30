@@ -102,7 +102,8 @@ FPValue &addParam(FPParams &params) {
 
 bool nativePointsAvailable() { return pointObjectDesc() != nullptr; }
 
-Object *buildNativePoints(const SplatFrame &frame, bool harmonics, std::string &error) {
+Object *buildNativePoints(const SplatFrame &frame, bool harmonics, const FilteredSplats *filtered,
+                          std::string &error) {
   FPInterfaceDesc *desc = pointObjectDesc();
   if (!desc) {
     error = "3ds Max's Points system is missing (needs 2027.3 with Advanced Modeling)";
@@ -222,7 +223,7 @@ Object *buildNativePoints(const SplatFrame &frame, bool harmonics, std::string &
     return fail();
 
   if (!setChannel(scale, [&](FPValue &v, size_t i) {
-        const float *s = &frame.scales[i * 3];
+        const float *s = filtered ? &filtered->scales[i * 3] : &frame.scales[i * 3];
         Point3 value(s[0], s[1], s[2]);
         v.Load(TYPE_POINT3_BV, &value);
       }))
@@ -235,7 +236,7 @@ Object *buildNativePoints(const SplatFrame &frame, bool harmonics, std::string &
       }))
     return fail();
   if (!setChannel(opacity, [&](FPValue &v, size_t i) {
-        v.Load(TYPE_FLOAT, frame.radiance[i * 4 + 3]);
+        v.Load(TYPE_FLOAT, filtered ? filtered->opacities[i] : frame.radiance[i * 4 + 3]);
       }))
     return fail();
   if (!setChannel(colour, [&](FPValue &v, size_t i) {

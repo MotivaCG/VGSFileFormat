@@ -61,6 +61,13 @@ endif()
 # folder by plugins/installer/stage_plugins.cmake and packed by VGSPlugins_InnoSetup.iss into
 # installers/VGSPluginsInstaller_v<version>.exe. The Unreal components (one per engine in
 # VGS_UNREAL_ENGINES) are written into an include beside the build.
+# The plugins carry the version of the applications they ship with, VGS Editor's.
+file(STRINGS "${CMAKE_SOURCE_DIR}/editor/licensemanagement.h" vgs_editor_version
+     REGEX "^#define[ \t]+VERSION_NAME[ \t]+\"v[0-9.]+\"")
+string(REGEX MATCH "[0-9]+[.][0-9]+[.][0-9]+" vgs_plugins_version "${vgs_editor_version}")
+if(NOT vgs_plugins_version)
+  message(FATAL_ERROR "VERSION_NAME not found in editor/licensemanagement.h")
+endif()
 set(vgs_plugin_targets)
 set(vgs_plugin_stage_args)
 set(vgs_plugin_iscc_args)
@@ -139,7 +146,7 @@ if(vgs_plugin_targets)
       COMMAND ${CMAKE_COMMAND} "-DSTAGE=${stage}" ${vgs_plugin_stage_args}
               -P "${CMAKE_SOURCE_DIR}/plugins/installer/stage_plugins.cmake"
       COMMAND "${VGS_ISCC}" /Q "/DStage=${stage_native}" "/DParts=${parts_native}"
-              "/DMyAppVersion=${PROJECT_VERSION}" ${vgs_plugin_iscc_args}
+              "/DMyAppVersion=${vgs_plugins_version}" ${vgs_plugin_iscc_args}
               "${CMAKE_SOURCE_DIR}/plugins/installer/VGSPlugins_InnoSetup.iss"
       COMMENT "Staging the plugins and compiling their installer into ${CMAKE_SOURCE_DIR}/installers"
       VERBATIM)

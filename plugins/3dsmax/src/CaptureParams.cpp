@@ -32,6 +32,8 @@ FPInterfaceDesc modesDesc(
             _T("viewportRendering"), 0, TYPE_ENUM, ICaptureModes::enum_viewportRendering,
         ICaptureModes::fn_getLoop, ICaptureModes::fn_setLoop,
             _T("loop"), 0, TYPE_ENUM, ICaptureModes::enum_loop,
+        ICaptureModes::fn_getRenderSplats, ICaptureModes::fn_setRenderSplats,
+            _T("renderSplats"), 0, TYPE_ENUM, ICaptureModes::enum_renderSplats,
     enums,
         ICaptureModes::enum_viewportRendering, 4,
             _T("plugin"), int(ViewportPlugin),
@@ -43,6 +45,9 @@ FPInterfaceDesc modesDesc(
             _T("noLoop"), int(LoopMode::None),
             _T("loop"), int(LoopMode::Loop),
             _T("pingPong"), int(LoopMode::PingPong),
+        ICaptureModes::enum_renderSplats, 2,
+            _T("filtered"), int(RenderFiltered),
+            _T("original"), int(RenderOriginal),
     p_end);
 
 VGSCapture *ownerOf(IParamMap2 *map) {
@@ -129,6 +134,12 @@ ParamBlockDesc2 paramBlockDesc(
             IDS_LOOP_CAPTURE, IDS_LOOP_NONE, IDS_LOOP_LOOP, IDS_LOOP_PINGPONG,
         p_vals, int(LoopMode::FromCapture), int(LoopMode::None), int(LoopMode::Loop),
             int(LoopMode::PingPong),
+        p_end,
+    pb_render_splats, _T("renderSplatsIndex"), TYPE_INT, 0, IDS_RENDER_SPLATS,
+        p_default, int(RenderFiltered),
+        p_ui, map_capture, TYPE_INT_COMBOBOX, IDC_RENDER_SPLATS_COMBO, 2,
+            IDS_RENDER_FILTERED, IDS_RENDER_ORIGINAL,
+        p_vals, int(RenderFiltered), int(RenderOriginal),
         p_end,
     pb_viewport_mode, _T("viewportRenderingIndex"), TYPE_INT, 0, IDS_VIEWPORT_MODE,
         p_default, int(ViewportPlugin),

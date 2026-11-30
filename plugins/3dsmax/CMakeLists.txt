@@ -76,6 +76,8 @@ add_library(vgs_3dsmax SHARED
     src/BoxRenderItem.h
     src/NativePoints.cpp
     src/NativePoints.h
+    src/RenderFilter.cpp
+    src/RenderFilter.h
     src/InfoPanel.cpp
     src/InfoPanel.h
     src/VGSImport.cpp

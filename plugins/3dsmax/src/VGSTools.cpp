@@ -4,7 +4,7 @@
 //   VGSTools.frameAt $ 10        "<seconds> <splats> <sh coefficients>" at frame 10
 //   VGSTools.nativeTest $ 10 true    milliseconds to build the native splats, -1 on failure
 //   VGSTools.lastError()         why the last nativeTest failed
-//   VGSTools.renderStats $       "<renders started> <native frames built> <last error>"
+//   VGSTools.renderStats $       "<renders started> <native frames built> <filtered> <last error>"
 //   VGSTools.snapshot $ 10 true  a new Editable_Point node with frame 10 as native splats
 #include "VGSCapture.h"
 

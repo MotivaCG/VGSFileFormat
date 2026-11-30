@@ -5,7 +5,7 @@
 ; Built by the top-level build (VGS_BUILD_INSTALLERS, target VGSPlugins_installer), which
 ; stages every plugin it built into one folder and passes, with /D:
 ;   Stage            the staged folder: 3dsmax\VGS, houdini\{vgs.json,vgs}, unreal\UE<v>\{VGS,PGS}
-;   MyAppVersion     the repository's version
+;   MyAppVersion     VGS Editor's version, which the plugins ship with
 ;   Parts            a generated include with the Unreal components and files, one set per
 ;                    engine the plugins were packaged for, and UnrealEngines ("5.6, 5.7") and
 ;                    UnrealFound (a Pascal expression: is any of them installed)

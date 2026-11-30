@@ -16,7 +16,12 @@ frames are drawn and rendered:
 - **Render**: between Max's pre- and post-render notifications the object evaluates to an
   Editable_Point holding the instant as Max's own Gaussian splats (`src/NativePoints.cpp`),
   always with every splat, its harmonics and, when the capture has them, its normals
-  (the `InstanceNormal` channel); Arnold renders it. That needs 3ds Max 2027.3 with the
+  (the `InstanceNormal` channel); Arnold and V-Ray render it. Render Splats (Capture
+  rollout) picks how: **Filtered**, the default, filters them for the render camera
+  (`src/RenderFilter.cpp`), since ray tracers draw them as stored, without the
+  rasterizer's 0.3-pixel low-pass filter and anti-aliasing opacity compensation the
+  capture was trained with, and thin splats come out as streaks; **Original** hands them
+  over as stored: sharper, with those streaks. That needs 3ds Max 2027.3 with the
   Advanced Modeling package (the Points system); without it the viewport still works and
   renders show nothing.
 
@@ -39,6 +44,7 @@ src/
   SplatShader.h       the HLSL effect (EWA projection, Gaussian falloff, depth pass)
   BoxRenderItem.*     the bounding box drawn in Box mode
   NativePoints.*      a frame as an Editable_Point through Function Publishing
+  RenderFilter.*      the rasterizer's screen-space filter baked into the splats for a render camera
   InfoPanel.*         the logo of the VGS Info rollout (logo.png, drawn with GDI+)
   VGSImport.cpp       File > Import for .vgs / .pgs
   VGSTools.cpp        VGSTools, a MAXScript interface for scripts and tests
@@ -85,9 +91,9 @@ not, silently.
 MAXScript: the class is `VGSCapture`; its parameters are `file`, `phase`,
 `speed`, `harmonics`, `harmonicsOffWhilePlaying`, and,
 by name (the mixin interface `VGSCaptureModes`), `viewportRendering` (`#plugin`,
-`#native`, `#sparse`, `#box`) and `loop` (`#fromCapture`, `#noLoop`, `#loop`,
-`#pingPong`); the parameter block holds those two as `viewportRenderingIndex` and
-`loopIndex`. Parameter IDs are saved with scenes and never reused (`src/CaptureParams.h`).
+`#native`, `#sparse`, `#box`), `loop` (`#fromCapture`, `#noLoop`, `#loop`,
+`#pingPong`) and `renderSplats` (`#filtered`, `#original`); the parameter block holds
+those three as `viewportRenderingIndex`, `loopIndex` and `renderSplatsIndex`. Parameter IDs are saved with scenes and never reused (`src/CaptureParams.h`).
 In Native and Sparse, `classOf node` is `Editable_Point` (the evaluated object): find
 captures with `classOf node.baseObject`. `VGSTools` (see `src/VGSTools.cpp`) has `describe`, `frameAt`, `nativeTest`, `renderStats` and
 `snapshot`, which makes an Editable_Point node of one instant, for Max's own splat tools.
@@ -148,6 +154,19 @@ $env:VGS_TEST_CAPTURE = "D:\...\boxingfull.vgs"; $env:VGS_TEST_OUT = "D:\...\out
 - Harmonics at render: written as `GS-f_rest_<k>` channels in the PLY importer's order and
   frame. Whether Arnold evaluates them in that frame is not verified.
 - Colours at render are 0.5 + C0 * DC without clamping above 1; the PLY importer clamps.
+- The render camera and resolution come from the render's parameters when it starts (the
+  active viewport when it has no camera); renderers read the scene before their per-frame
+  notification, which only updates the view when it carries a projection (Arnold's does
+  not).
+- V-Ray blends splats in sRGB, as captures are trained, only with its Gaussian splat setting
+  for sRGB-trained splats on (the default in 3ds Max); otherwise it blends in linear, which
+  washes colours out.
+- V-Ray widens splats on screen itself (its Gaussian splat filtering) on top of the baked
+  filter, so its renders come out slightly softer than the viewport. Baking only the opacity
+  for it removes the double widening but makes V-Ray renders tens of times slower (6 s to
+  130-450 s on boxingfull.vgs), so it is not done.
+- Renders go through the scene's view transform (ACES by default), which the viewport's
+  splats skip: whites come out at about 80 %.
 
 ## What is left
 

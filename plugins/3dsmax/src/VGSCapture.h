@@ -8,6 +8,7 @@
 
 #include "CaptureParams.h"
 #include "CapturePlayer.h"
+#include "RenderFilter.h"
 #include "SplatRenderItem.h"
 #include "plugin.h"
 
@@ -82,6 +83,8 @@ public:
   void setScriptViewportRendering(int mode) override { setIntParam(pb_viewport_mode, mode); }
   int scriptLoop() override { return intParam(pb_loop); }
   void setScriptLoop(int mode) override { setIntParam(pb_loop, mode); }
+  int scriptRenderSplats() override { return intParam(pb_render_splats); }
+  void setScriptRenderSplats(int mode) override { setIntParam(pb_render_splats, mode); }
 
   // Rollout commands
   /** Re-reads the capture file, for when it has been written again. */
@@ -101,7 +104,7 @@ public:
   /** Builds the native splats of the instant at `t` and discards them. Returns the
    * milliseconds taken, or -1 with `error` set. */
   int nativeTest(TimeValue t, bool harmonics, MSTR &error);
-  /** "<renders started> <native frames built> <last error>". */
+  /** "<renders started> <native frames built> <of them filtered for a camera> <last error>". */
   MSTR renderStats();
   /** A new node holding the instant at `t` as an Editable_Point, placed where `node` is.
    * Null with `error` set on failure. */
@@ -120,30 +123,36 @@ private:
   int intParam(ParamID id);
   void setIntParam(ParamID id, int value);
 
-  /** The current frame as native splats, built once per frame. */
-  Object *nativeFrame(bool harmonics);
+  /** The current frame as native splats at `t`, built once per frame (and render view). */
+  Object *nativeFrame(TimeValue t, bool harmonics);
   /** Releases the previous native object and keeps the current one one more generation,
    * as the pipeline may still reference it. */
   void retireNative();
   void releaseNative();
 
-  void beginRender();
+  void beginRender(const RendParams *params);
   void endRender();
+  /** The camera of the frame being rendered, which the native splats are filtered for. */
+  void setRenderView(const RenderView &view);
   static void onRenderNotification(void *param, NotifyInfo *info);
 
   CapturePlayer player_;
   FramePtr frame_;
   MaxSDK::Graphics::RefPtr<SplatRenderItem> renderItem_;
   bool rendering_ = false;
+  RenderView renderView_;
 
   Object *native_ = nullptr;         // the Editable_Point handed to the pipeline
   Object *previousNative_ = nullptr; // the one before, which the pipeline may still hold
   uint64_t nativeSerial_ = 0;
   bool nativeHarmonics_ = false;
+  RenderView nativeView_;          // the view the native splats were filtered for
+  Matrix3 nativeObjectToWorld_;
 
   std::string lastError_;
   int renderCount_ = 0;
   int nativeBuildCount_ = 0;
+  int filteredBuildCount_ = 0;
 };
 
 } // namespace vgs

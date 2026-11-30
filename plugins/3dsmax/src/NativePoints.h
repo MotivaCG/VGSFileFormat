@@ -14,6 +14,7 @@
 #pragma once
 
 #include "CapturePlayer.h"
+#include "RenderFilter.h"
 
 #include <string>
 
@@ -26,8 +27,10 @@ bool nativePointsAvailable();
 
 /**
  * A new Editable_Point holding `frame` as Gaussian splats, owned by the caller; null with
- * `error` set when the Points system is missing or a call fails.
+ * `error` set when the Points system is missing or a call fails. `filtered`, when given,
+ * replaces the frame's scales and opacities (see RenderFilter.h).
  */
-Object *buildNativePoints(const SplatFrame &frame, bool harmonics, std::string &error);
+Object *buildNativePoints(const SplatFrame &frame, bool harmonics, const FilteredSplats *filtered,
+                          std::string &error);
 
 } // namespace vgs

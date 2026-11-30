@@ -1,6 +1,7 @@
 #include "VGSCapture.h"
 #include "BoxRenderItem.h"
 #include "NativePoints.h"
+#include "RenderFilter.h"
 #include "resource.h"
 
 #include <Graphics/CustomRenderItemHandle.h>
@@ -62,11 +63,13 @@ VGSCapture::VGSCapture() {
   // of them run between these notifications.
   RegisterNotification(onRenderNotification, this, NOTIFY_PRE_RENDER);
   RegisterNotification(onRenderNotification, this, NOTIFY_POST_RENDER);
+  RegisterNotification(onRenderNotification, this, NOTIFY_PRE_RENDERFRAME);
 }
 
 VGSCapture::~VGSCapture() {
   UnRegisterNotification(onRenderNotification, this, NOTIFY_PRE_RENDER);
   UnRegisterNotification(onRenderNotification, this, NOTIFY_POST_RENDER);
+  UnRegisterNotification(onRenderNotification, this, NOTIFY_PRE_RENDERFRAME);
   DeleteAllRefs();
   releaseNative();
 }
@@ -192,7 +195,7 @@ ObjectState VGSCapture::Eval(TimeValue t) {
   const ViewportRendering mode = viewportRendering(t);
   const bool native = rendering_ || mode == ViewportNative || mode == ViewportSparse;
   if (native) {
-    if (Object *object = nativeFrame(true)) {
+    if (Object *object = nativeFrame(t, true)) {
       // The object is reused for every evaluation of the same frame; its channels must
       // expire with the frame or the node would never be evaluated again.
       for (int channel = 0; channel < NUM_OBJ_CHANS; ++channel)
@@ -211,15 +214,32 @@ Interval VGSCapture::ObjectValidity(TimeValue t) {
 
 // ---- Native splats -----------------------------------------------------------------------
 
-Object *VGSCapture::nativeFrame(bool harmonics) {
+Object *VGSCapture::nativeFrame(TimeValue t, bool harmonics) {
   if (!frame_)
     return nullptr;
   harmonics = harmonics && frame_->shCoefficients > 0;
-  if (native_ && nativeSerial_ == frame_->serial && nativeHarmonics_ == harmonics)
+
+  // Renders get the rasterizer's filter for their camera unless Render Splats is Original;
+  // the viewport draws them as stored.
+  RenderView view;
+  Matrix3 objectToWorld;
+  if (rendering_ && renderView_.valid() && pblock &&
+      pblock->GetInt(pb_render_splats, t) == RenderFiltered) {
+    if (INode *node = GetCOREInterface7()->FindNodeFromBaseObject(this)) {
+      view = renderView_;
+      objectToWorld = node->GetObjectTM(t);
+    }
+  }
+  if (native_ && nativeSerial_ == frame_->serial && nativeHarmonics_ == harmonics &&
+      nativeView_ == view && (!view.valid() || nativeObjectToWorld_ == objectToWorld))
     return native_;
 
   std::string error;
-  Object *built = buildNativePoints(*frame_, harmonics, error);
+  FilteredSplats filtered;
+  if (view.valid())
+    filtered = filterSplats(*frame_, objectToWorld, view);
+  Object *built =
+      buildNativePoints(*frame_, harmonics, view.valid() ? &filtered : nullptr, error);
   if (!built) {
     lastError_ = error;
     return nullptr;
@@ -232,7 +252,11 @@ Object *VGSCapture::nativeFrame(bool harmonics) {
   native_ = built;
   nativeSerial_ = frame_->serial;
   nativeHarmonics_ = harmonics;
+  nativeView_ = view;
+  nativeObjectToWorld_ = objectToWorld;
   ++nativeBuildCount_;
+  if (view.valid())
+    ++filteredBuildCount_;
   return native_;
 }
 
@@ -255,17 +279,40 @@ void VGSCapture::onRenderNotification(void *param, NotifyInfo *info) {
   auto *capture = static_cast<VGSCapture *>(param);
   if (!capture || !info)
     return;
-  if (info->intcode == NOTIFY_PRE_RENDER)
-    capture->beginRender();
-  else if (info->intcode == NOTIFY_POST_RENDER)
+  if (info->intcode == NOTIFY_PRE_RENDER) {
+    capture->beginRender(GetNotifyParam<NOTIFY_PRE_RENDER>(info));
+  } else if (info->intcode == NOTIFY_POST_RENDER) {
     capture->endRender();
+  } else if (info->intcode == NOTIFY_PRE_RENDERFRAME) {
+    // Arnold reports no projection here; the view the render started with stays.
+    const RenderGlobalContext *context = GetNotifyParam<NOTIFY_PRE_RENDERFRAME>(info);
+    if (context && !context->inMtlEdit) {
+      const RenderView view = renderViewFrom(*context);
+      if (view.valid())
+        capture->setRenderView(view);
+    }
+  }
 }
 
-void VGSCapture::beginRender() {
-  if (rendering_)
+void VGSCapture::beginRender(const RendParams *params) {
+  // Renderers read the scene before they report their camera with each frame, so the
+  // splats are filtered from the start for the camera the render was started with.
+  const RenderView view = expectedRenderView(GetCOREInterface()->GetTime(), params);
+  if (rendering_) {
+    if (params)
+      setRenderView(view);
     return;
+  }
   rendering_ = true;
   ++renderCount_;
+  renderView_ = view;
+  NotifyDependents(FOREVER, PART_ALL, REFMSG_CHANGE);
+}
+
+void VGSCapture::setRenderView(const RenderView &view) {
+  if (!rendering_ || view == renderView_)
+    return;
+  renderView_ = view;
   NotifyDependents(FOREVER, PART_ALL, REFMSG_CHANGE);
 }
 
@@ -273,13 +320,14 @@ void VGSCapture::endRender() {
   if (!rendering_)
     return;
   rendering_ = false;
+  renderView_ = {};
   NotifyDependents(FOREVER, PART_ALL, REFMSG_CHANGE);
   releaseNative();
 }
 
 int VGSCapture::RenderBegin(TimeValue, ULONG flags) {
   if (!(flags & RENDERBEGIN_IN_MEDIT))
-    beginRender();
+    beginRender(nullptr);
   return 1;
 }
 
@@ -419,7 +467,7 @@ int VGSCapture::nativeTest(TimeValue t, bool harmonics, MSTR &error) {
   }
   std::string why;
   const DWORD start = GetTickCount();
-  Object *object = buildNativePoints(*frame_, harmonics, why);
+  Object *object = buildNativePoints(*frame_, harmonics, nullptr, why);
   const int elapsed = int(GetTickCount() - start);
   if (!object) {
     error = fromUtf8(why.c_str());
@@ -431,7 +479,8 @@ int VGSCapture::nativeTest(TimeValue t, bool harmonics, MSTR &error) {
 
 MSTR VGSCapture::renderStats() {
   MSTR text;
-  text.printf(_M("%d %d %s"), renderCount_, nativeBuildCount_, fromUtf8(lastError_.c_str()).data());
+  text.printf(_M("%d %d %d %s"), renderCount_, nativeBuildCount_, filteredBuildCount_,
+              fromUtf8(lastError_.c_str()).data());
   return text;
 }
 
@@ -442,7 +491,7 @@ INode *VGSCapture::snapshot(INode *node, TimeValue t, bool harmonics, MSTR &erro
     return nullptr;
   }
   std::string why;
-  Object *object = buildNativePoints(*frame_, harmonics, why);
+  Object *object = buildNativePoints(*frame_, harmonics, nullptr, why);
   if (!object) {
     error = fromUtf8(why.c_str());
     return nullptr;
