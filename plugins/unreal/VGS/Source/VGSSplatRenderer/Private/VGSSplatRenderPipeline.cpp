@@ -2195,8 +2195,12 @@ static void RenderProxyInternal(
 
 	// Debug pipeline configurations
 	const bool bDebug = IsDebug();
-	const bool bShadeDebug = bDebug || !RenderProxy.HasClusters() || !bHWRaster;
-	const bool bGpuDrivenPipeline = bHWRaster && (!bDebug || VGSSplat::IsGPUDrivenPipeline());
+	// VGS CHANGE: before 5.9 the GPU-driven pipeline is off outside debug too: without
+	// SortGPUBuffersIndirect the sort covers every slot, not the count the GPU compacted, and
+	// stale slots displace visible splats (missing, flickering pieces). The production shading
+	// permutation hard-codes the GPU-driven path, so the debug permutation runs instead.
+	const bool bGpuDrivenPipeline = bHWRaster && VGSSPLAT_ENGINE_5_9 && (!bDebug || VGSSplat::IsGPUDrivenPipeline());
+	const bool bShadeDebug = bDebug || !bGpuDrivenPipeline || !RenderProxy.HasClusters();
 	const bool bClusterDispatch = bGpuDrivenPipeline && RenderProxy.HasClusters() && (!bDebug || IsClusterCullingEnabled());
 	const bool bShadeFrustumCull = !bDebug || IsFrustumCullingEnabledForShading();
 	if (!bClusterDispatch)
