@@ -86,6 +86,13 @@ if(TARGET vgs_houdini_package)
   list(APPEND vgs_plugin_stage_args "-DHOUDINI_DIR=${dir}")
   list(APPEND vgs_plugin_iscc_args "/DHoudiniVersion=${version}")
 endif()
+# The Blender add-on is not in the installer (Blender installs its own zip), but goes beside it.
+set(vgs_plugin_extra_commands)
+if(TARGET vgs_blender_addon)
+  get_target_property(zip vgs_blender_addon VGS_PACKAGE_FILE)
+  list(APPEND vgs_plugin_extra_commands
+       COMMAND ${CMAKE_COMMAND} -E copy_if_different "${zip}" "${CMAKE_SOURCE_DIR}/installers/")
+endif()
 set(parts "")
 set(engines_shown)
 set(engines_found)
@@ -148,8 +155,12 @@ if(vgs_plugin_targets)
       COMMAND "${VGS_ISCC}" /Q "/DStage=${stage_native}" "/DParts=${parts_native}"
               "/DMyAppVersion=${vgs_plugins_version}" ${vgs_plugin_iscc_args}
               "${CMAKE_SOURCE_DIR}/plugins/installer/VGSPlugins_InnoSetup.iss"
+      ${vgs_plugin_extra_commands}
       COMMENT "Staging the plugins and compiling their installer into ${CMAKE_SOURCE_DIR}/installers"
       VERBATIM)
   add_dependencies(VGSPlugins_installer ${vgs_plugin_targets})
+  if(TARGET vgs_blender_addon)
+    add_dependencies(VGSPlugins_installer vgs_blender_addon)
+  endif()
   add_dependencies(installers VGSPlugins_installer)
 endif()

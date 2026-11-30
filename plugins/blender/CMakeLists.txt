@@ -55,6 +55,8 @@ add_custom_target(vgs_blender_addon ALL
     COMMENT "Packaging the Blender add-on ${addon} ${addon_version}"
     VERBATIM)
 add_dependencies(vgs_blender_addon vgsbridge)
+# For the plugins installer target, which copies the zip beside the installer it builds.
+set_target_properties(vgs_blender_addon PROPERTIES VGS_PACKAGE_FILE ${zip})
 
 # Beside INSTALL/decoder and INSTALL/encoder, as its own component:
 #
