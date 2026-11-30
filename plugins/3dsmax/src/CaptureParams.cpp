@@ -158,7 +158,7 @@ ParamBlockDesc2 paramBlockDesc(
         p_end,
     pb_intensity, _T("intensityEV"), TYPE_FLOAT, P_ANIMATABLE, IDS_INTENSITY,
         p_default, 0.0f,
-        p_range, -10.0f, 10.0f,
+        p_range, -10.0f, 20.0f,
         p_ui, map_rendering, TYPE_SPINNER, EDITTYPE_FLOAT, IDC_INTENSITY_EDIT, IDC_INTENSITY_SPIN, 0.1f,
         p_tooltip, IDS_INTENSITY_TIP,
         p_end,

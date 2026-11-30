@@ -105,7 +105,7 @@ BEGIN
     IDS_HARMONICS_PER_RAY "Per Ray"
     IDS_HARMONICS_OFF "Off"
 
-    IDS_INTENSITY_TIP "Brightness of the capture in stops, in the viewport and in renders: each +1 doubles the light the splats give off."
+    IDS_INTENSITY_TIP "Brightness of the capture in stops, in the viewport and in renders: each +1 doubles the light the splats give off. Splats give off a fixed light, a white of 1: under a physical exposure (EV 15 for sunlight), set about the same EV here."
     IDS_RENDER_SPLATS_TIP "Renders only. Filtered: the splats get, for the render camera, the 0.3-pixel filter the capture was trained with, so thin splats do not show as streaks. Original: the splats as stored, sharper but streaky."
     IDS_RENDER_HARMONICS_TIP "Renders only: how splats change colour with the view. From Camera: worked out for the render camera, as in the viewport; exact and fastest, but reflections and refractions see the camera's colours. Per Ray: the renderer works it out for every ray, reflections included; slower to prepare. Off: the base colour only."
     IDS_INVERT_VIEW_TIP "Renders only. Undoes the frame buffer's view transform (ACES by default) on the splats, so renders show the capture as captured, as the viewport does. Off, the view transform darkens the mid-tones and dims the whites."
