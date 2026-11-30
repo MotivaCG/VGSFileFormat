@@ -196,10 +196,9 @@ void MainCS(uint3 GroupId : SV_GroupID, uint GroupThreadIndex : SV_GroupIndex)
 			float Z = max(0.0f, 1.0f - abs(Px) - abs(Py));
 			Z = ((Code >> 8) & 1u) != 0u ? -Z : Z;
 			const float Norm = max(sqrt(Px * Px + Py * Py + Z * Z), 1e-20f);
-			float3 Local = 0;
-			Local[A1] = Px / Norm;
-			Local[A2] = Py / Norm;
-			Local[A0] = Z / Norm;
+			// Placed by comparison: FXC (Shader Model 5) cannot write a local vector at a run-time index.
+			const uint3 Axes = uint3(0u, 1u, 2u);
+			const float3 Local = (float3(Axes == A1) * Px + float3(Axes == A2) * Py + float3(Axes == A0) * Z) / Norm;
 			Word = PackNormal(RotateByQuat(Q, Local));
 		}
 		RWNormalBuffer[Index] = Word;

@@ -1,8 +1,12 @@
 """Run with UnrealEditor-Cmd -run=pythonscript -AllowCommandletRendering -script=<this file>.
 
-Rebuilds the small Light Function assets shipped by VGS and PGS. It uses
-the public material graph API; the runtime plugin never compiles material graphs.
+Rebuilds the small Light Function assets shipped by VGS and PGS: both, or those listed in
+VGS_ASSET_PLUGINS ("VGS", "PGS" or "VGS,PGS"), as package_plugins.ps1 does for each engine it
+packages. It uses the public material graph API; the runtime plugin never compiles material
+graphs.
 """
+import os
+
 import unreal
 
 CODE = "if (Enabled < 0.5f) return 1.0f; return VGSSampleDeepShadow(ShadowAtlas, ShadowAtlasSampler, CaptureMask, CaptureMaskSampler, WorldPosition, GridOrigin, GridX, GridY, GridZ, GridExtent, GridResolution, DepthBias, SelfShadow, Penumbra);"
@@ -86,5 +90,5 @@ def build_slot(material, plugin, slot):
     return custom
 
 
-for name in ("VGS", "PGS"):
+for name in os.environ.get("VGS_ASSET_PLUGINS", "VGS,PGS").split(","):
     build(name)

@@ -2,11 +2,18 @@
 # compiler unzips into <Project>/Plugins (or what Fab takes). For each engine it assembles VGS
 # and PGS (CMake targets vgs_unreal_plugin, pgs_unreal_plugin), builds each with RunUAT
 # BuildPlugin (Editor, Development and Shipping binaries; the .uplugin gets that EngineVersion),
-# drops Intermediate, zips it as <name>-unreal-<version>-UE<engine>-Win64.zip, and checks that
-# the zip loads: a blank project with only that plugin is opened by UnrealEditor-Cmd and its
-# classes must be there, with nothing rebuilt.
+# drops Intermediate, makes the plugin's editor assets with that engine's editor, zips it as
+# <name>-unreal-<version>-UE<engine>-Win64.zip, and checks that the zip loads: a blank project
+# with only that plugin is opened by UnrealEditor-Cmd and its classes and assets must be there,
+# with nothing rebuilt.
 #
-#   .\package_plugins.ps1                         every engine under E:\UE_INSTALL (UE_5.6 and later)
+# The assets (the actor's icon, the shadow light function material) are made for each engine
+# by tools/create_actor_icons.py and create_shadow_light_function.py, replacing those in
+# Content/: an asset saved by a newer engine does not load in an older one. That editor runs
+# with rendering, so the plugin's shaders are compiled for the engine there as well, and a
+# shader that does not compile fails the package.
+#
+#   .\package_plugins.ps1                         every engine under E:\UE_INSTALL (UE_5.8 and later)
 #   .\package_plugins.ps1 -Engines 5.8,5.9        some of them
 #   .\package_plugins.ps1 -Plugins PGS -SkipCheck
 #
@@ -38,11 +45,12 @@ if (-not $BuildDir) { $BuildDir = Join-Path $repo "build_win64" }
 $stage = Join-Path $BuildDir "plugins\unreal\$Config"
 $out = Join-Path $stage "packages"
 
-# Engines: UE_<major>.<minor> folders with RunUAT, 5.6 and later (the plugins' floor).
+# Engines: UE_<major>.<minor> folders with RunUAT, 5.8 and later (the plugins' floor: their
+# shaders call engine functions 5.6 and 5.7 do not have).
 $available = Get-ChildItem $EngineRoot -Directory -Filter "UE_5.*" |
     Where-Object { Test-Path (Join-Path $_.FullName "Engine\Build\BatchFiles\RunUAT.bat") } |
     ForEach-Object { $_.Name.Substring(3) } |
-    Where-Object { [version]$_ -ge [version]"5.6" } | Sort-Object { [version]$_ }
+    Where-Object { [version]$_ -ge [version]"5.8" } | Sort-Object { [version]$_ }
 if ($Engines.Count -eq 0) { $Engines = $available }
 foreach ($e in $Engines) { if ($available -notcontains $e) { throw "No UE $e with RunUAT under $EngineRoot." } }
 
@@ -59,33 +67,77 @@ $classes = @{
     VGS = @("/Script/VGSRuntime.VGSCaptureActor")
     PGS = @("/Script/PGSRuntime.PGSSplatActor", "/Script/PGSEditor.PGSSplatFactory")
 }
+# The editor assets each plugin carries, made for each engine by New-PluginAssets.
+$assets = @{
+    VGS = @("/VGS/Icons/S_VGSCapture", "/VGS/Materials/M_SplatShadowLightFunction")
+    PGS = @("/PGS/Icons/S_PGSCapture", "/PGS/Materials/M_SplatShadowLightFunction")
+}
+
+# A Blueprint-only project at $Project holding just the plugin at $Package, for a commandlet.
+function New-HostProject([string]$Project, [string]$Engine, [string]$Name, [string]$Package) {
+    if (Test-Path $Project) { Remove-Item -Recurse -Force $Project }
+    New-Item -ItemType Directory -Force (Join-Path $Project "Plugins") | Out-Null
+    Copy-Item -Recurse $Package (Join-Path $Project "Plugins\$Name")
+    @{ FileVersion = 3; EngineAssociation = $Engine; Category = ""; Description = "";
+       Plugins = @(@{ Name = $Name; Enabled = $true }, @{ Name = "PythonScriptPlugin"; Enabled = $true },
+                   @{ Name = "EditorScriptingUtilities"; Enabled = $true }) } |
+        ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 (Join-Path $Project "Host.uproject")
+}
+
+# Runs a Python script in $Engine's editor on a host project and returns the log's lines
+# matching "<Tag> ...". $Render compiles shaders (and the plugin's, which a fault there stops).
+function Invoke-EditorScript([string]$Engine, [string]$Project, [string]$Script, [string]$Tag, [switch]$Render) {
+    $editor = Join-Path $EngineRoot "UE_$Engine\Engine\Binaries\Win64\UnrealEditor-Cmd.exe"
+    $log = Join-Path $Project "$Tag.log"
+    $arguments = @("`"$(Join-Path $Project 'Host.uproject')`"", "-run=pythonscript", "-script=`"$Script`"",
+                   "-unattended", "-nosplash", "-stdout", "-FullStdOutLogOutput")
+    $arguments += if ($Render) { "-AllowCommandletRendering" } else { "-nullrhi" }
+    $p = Start-Process -FilePath $editor -PassThru -NoNewWindow -RedirectStandardOutput $log -ArgumentList $arguments
+    if (-not $p.WaitForExit(1800000)) { Stop-Process -Id $p.Id -Force; throw "UE $Engine ${Tag}: timed out; see $log" }
+    $result = Select-String -Path $log -Pattern "$Tag (.*)" | Select-Object -Last 1
+    if (-not $result -or $result.Matches[0].Groups[1].Value -ne "ok") {
+        $fault = Select-String -Path $log -Pattern "error: |error X|Fatal error" | Select-Object -First 3 | ForEach-Object { $_.Line.Trim() }
+        throw "UE $Engine ${Tag}: $(if ($result) { $result.Line } elseif ($fault) { $fault -join ' | ' } else { 'no result' }); see $log"
+    }
+}
+
+# The plugin's editor assets, made by this engine's editor into the package's Content/.
+function New-PluginAssets([string]$Engine, [string]$Name, [string]$Package) {
+    $content = Join-Path $Package "Content"
+    Get-ChildItem $content -Recurse -Filter *.uasset -ErrorAction SilentlyContinue | Remove-Item
+    New-Item -ItemType Directory -Force $content | Out-Null
+    $project = Join-Path $WorkDir "assets\UE$Engine-$Name"
+    New-HostProject $project $Engine $Name $Package
+    $tools = $PSScriptRoot
+    $script = Join-Path $project "assets.py"
+    @"
+import os, runpy, unreal
+os.environ['VGS_ASSET_PLUGINS'] = '$Name'
+for script in (r'$tools\create_actor_icons.py', r'$tools\create_shadow_light_function.py'):
+    runpy.run_path(script, run_name='__main__')
+unreal.log('PACKAGEASSETS ok')
+"@ | Set-Content -Encoding utf8 $script
+    Invoke-EditorScript $Engine $project $script "PACKAGEASSETS" -Render
+    Copy-Item -Recurse -Force (Join-Path $project "Plugins\$Name\Content\*") $content
+    foreach ($asset in $assets[$Name]) {
+        $file = Join-Path $Package ("Content" + $asset.Substring($Name.Length + 1) + ".uasset")
+        if (-not (Test-Path $file)) { throw "UE $Engine ${Name}: $asset was not made." }
+    }
+}
 
 function Test-Package([string]$Engine, [string]$Name, [string]$Package) {
-    # A Blueprint-only project holding just the packaged plugin, opened by a commandlet.
     $project = Join-Path $WorkDir "check\UE$Engine-$Name"
-    if (Test-Path $project) { Remove-Item -Recurse -Force $project }
-    New-Item -ItemType Directory -Force (Join-Path $project "Plugins") | Out-Null
-    Copy-Item -Recurse $Package (Join-Path $project "Plugins\$Name")
-    @{ FileVersion = 3; EngineAssociation = $Engine; Category = ""; Description = "";
-       Plugins = @(@{ Name = $Name; Enabled = $true }, @{ Name = "PythonScriptPlugin"; Enabled = $true }) } |
-        ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 (Join-Path $project "Check.uproject")
+    New-HostProject $project $Engine $Name $Package
     $script = Join-Path $project "check.py"
     $wanted = ($classes[$Name] | ForEach-Object { "'$_'" }) -join ", "
+    $wantedAssets = ($assets[$Name] | ForEach-Object { "'$_'" }) -join ", "
     @"
 import unreal
 missing = [c for c in ($wanted,) if unreal.load_class(None, c) is None]
+missing += [a for a in ($wantedAssets,) if unreal.load_asset(a) is None]
 unreal.log('PACKAGECHECK ' + ('missing ' + ', '.join(missing) if missing else 'ok'))
 "@ | Set-Content -Encoding utf8 $script
-    $editor = Join-Path $EngineRoot "UE_$Engine\Engine\Binaries\Win64\UnrealEditor-Cmd.exe"
-    $log = Join-Path $project "check.log"
-    $p = Start-Process -FilePath $editor -PassThru -NoNewWindow -RedirectStandardOutput $log -ArgumentList @(
-        "`"$(Join-Path $project 'Check.uproject')`"", "-run=pythonscript", "-script=`"$script`"",
-        "-unattended", "-nullrhi", "-nosplash", "-stdout", "-FullStdOutLogOutput")
-    if (-not $p.WaitForExit(1800000)) { Stop-Process -Id $p.Id -Force; throw "UE $Engine $Name check timed out." }
-    $result = Select-String -Path $log -Pattern "PACKAGECHECK (.*)" | Select-Object -Last 1
-    if (-not $result -or $result.Matches[0].Groups[1].Value -ne "ok") {
-        throw "UE $Engine ${Name}: the packaged plugin did not load ($(if ($result) { $result.Line } else { 'no result' })); see $log"
-    }
+    Invoke-EditorScript $Engine $project $script "PACKAGECHECK"
     # Nothing may have been compiled: the binaries in the zip are the ones used.
     if (Test-Path (Join-Path $project "Plugins\$Name\Intermediate")) { throw "UE $Engine ${Name}: the plugin was rebuilt on load." }
 }
@@ -107,6 +159,9 @@ foreach ($engine in $Engines) {
             continue
         }
         Remove-Item -Recurse -Force (Join-Path $package "Intermediate") -ErrorAction SilentlyContinue
+        Write-Host "UE $engine ${name}: making its assets"
+        try { New-PluginAssets $engine $name $package }
+        catch { $results += [pscustomobject]@{ Engine = $engine; Plugin = $name; Result = "$_" }; continue }
         $check = "not checked"
         if (-not $SkipCheck) {
             try { Test-Package $engine $name $package; $check = "loads" }

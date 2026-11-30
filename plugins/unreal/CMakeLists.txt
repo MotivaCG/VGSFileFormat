@@ -16,8 +16,8 @@
 # Resources/InverseToneCurve holds the data of Epic's inverse tone curve LUTs, which the
 # renderer copy builds its textures from (EPIC_RENDERER_COPY.md); the icon is added beside it.
 #
-# Content/ holds the editor's assets (the actor's icon), saved by Unreal 5.9 and committed as
-# they are. A running editor keeps vgsbridge.dll open, so it is only replaced when it changed.
+# Content/ holds the editor's assets (the actor's icon, the shadow light function), saved by
+# Unreal 5.9 for development; the precompiled packages remake them with each engine. A running editor keeps vgsbridge.dll open, so it is only replaced when it changed.
 #
 # The version comes from VGS.uplugin, the one place to bump it.
 
@@ -106,10 +106,10 @@ install(FILES ${static_zip} DESTINATION unreal COMPONENT unreal)
 
 # ---- precompiled packages, one per engine ----------------------------------------------
 #
-#   -DVGS_UNREAL_ENGINES="5.6;5.7;5.8;5.9"
+#   -DVGS_UNREAL_ENGINES="5.8;5.9"
 #
-# builds both plugins with each engine's RunUAT (tools/package_plugins.ps1), checks that
-# each package loads, and leaves the zips in
+# builds both plugins with each engine's RunUAT (tools/package_plugins.ps1), makes their
+# editor assets with that engine, checks that each package loads, and leaves the zips in
 #   <build>/plugins/unreal/<config>/packages/UE<engine>/<plugin>-unreal-<version>-UE<engine>-Win64.zip
 # Empty (the default) skips it: the assembled plugins above are source that any engine
 # compiles when a project opens them. The packages are only rebuilt when the plugins'
@@ -117,7 +117,7 @@ install(FILES ${static_zip} DESTINATION unreal COMPONENT unreal)
 # to run.
 
 set(VGS_UNREAL_ENGINES "" CACHE STRING
-    "Unreal Engine versions to build precompiled plugin packages for, separated by ';' (e.g. 5.6;5.7); empty for none")
+    "Unreal Engine versions to build precompiled plugin packages for, separated by ';' (e.g. 5.8;5.9; 5.8 is the oldest); empty for none")
 set(VGS_UNREAL_ENGINE_ROOT "E:/UE_INSTALL" CACHE PATH
     "Folder holding the engines as UE_<major>.<minor>")
 option(VGS_UNREAL_CHECK_PACKAGES "Open each package in a blank project to check it loads without rebuilding" ON)

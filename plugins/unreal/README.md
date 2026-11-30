@@ -15,7 +15,8 @@ experimental in 5.9), changed to blend splats as they were trained, with exposur
 and lighting by the scene, which Epic's own lacks. **The copy is Epic's code and has to be
 taken again for every engine version: [EPIC_RENDERER_COPY.md](EPIC_RENDERER_COPY.md).** It
 no longer needs Epic's GaussianSplat plugin (which only 5.9 has): both plugins build against
-Unreal 5.8 and 5.9 (run and tested in 5.9; 5.6 and 5.7 still to be built). Captures play,
+Unreal 5.8 and 5.9 (run and tested in 5.9; 5.6 and 5.7 cannot run them: the shaders call
+engine functions they lack). Captures play,
 can be lit by the scene (*Lighting* Shaded) and cast shadows, as static characters do.
 Sixteen captures at
 once keep their 30 fps — see *State* below.
@@ -100,13 +101,16 @@ Those zips are sources: Unreal compiles them, so whoever installs them needs Vis
 **Precompiled packages**, one per engine version, for people without a compiler (or Fab):
 
 ```powershell
-.\tools\package_plugins.ps1                    # every UE 5.6+ under E:\UE_INSTALL
+.\tools\package_plugins.ps1                    # every UE 5.8+ under E:\UE_INSTALL
 .\tools\package_plugins.ps1 -Engines 5.8,5.9
 ```
 
 For each engine it assembles both plugins, builds them with `RunUAT BuildPlugin` (Editor,
-Development and Shipping binaries; the `.uplugin` gets that `EngineVersion`), checks that each
-loads in a blank project without being rebuilt, and writes
+Development and Shipping binaries; the `.uplugin` gets that `EngineVersion`), makes their
+editor assets (icon, shadow light function) with that engine's editor, since an asset saved
+by a newer engine does not load in an older one, compiling the plugin's shaders there too,
+checks that each loads with its classes and assets in a blank project without being
+rebuilt, and writes
 `build_win64/plugins/unreal/Release/packages/UE<engine>/<vgs|pgs>-unreal-<version>-UE<engine>-Win64.zip`
 (debug symbols left out). It builds in a short folder (`-WorkDir`, `D:\Temp\ubp`): Unreal's
 intermediate paths pass Windows' 260 characters under a long one.
