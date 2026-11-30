@@ -1,4 +1,8 @@
 #pragma once
+/**
+ * @file vgsframe.h
+ * @brief Rigid capture motion and evaluation of decoded chunks into frames.
+ */
 #include "vgscodec.h"
 #include <functional>
 #include <map>
@@ -6,107 +10,230 @@
 #include <string>
 namespace vgs {
 namespace detail { struct TrackChunk; }
-// How a capture moves as a whole: world = translation + scale * rotate(rotation, local).
-// Rotation is a unit quaternion, xyzw; scale is uniform and positive. A capture without
-// motion samples behaves as if every sample were the identity.
-//
-// Stored per chunk as the shared attribute MotionSamples, one sample at every sample
-// point of the chunk (intervals + 1), each eight little-endian f64 in the order
-// tx ty tz qx qy qz qw s. Between two samples translation and scale are interpolated
-// linearly and rotation by spherical linear interpolation along the shorter arc, with the
-// same fraction every other attribute uses.
-//
-// FrameDecoder applies it: positions, rotations and scales come out moved, and the
-// higher-order spherical harmonics come out rotated, so a reader of Frame needs nothing
-// further. A renderer that evaluates the stored attributes itself applies motion(t) as a
-// model matrix and evaluates the harmonics with the view direction rotated by the inverse
-// rotation.
+/**
+ * Rigid motion of a whole capture: world = translation + scale * rotate(rotation, local).
+ *
+ * Rotation is a unit quaternion, xyzw; scale is uniform and positive. A capture without
+ * motion samples behaves as if every sample were the identity.
+ *
+ * Stored per chunk as the shared attribute MotionSamples: one sample at every sample point
+ * of the chunk (intervals + 1), each eight little-endian f64 in the order
+ * tx ty tz qx qy qz qw s. Between two samples, translation and scale are interpolated
+ * linearly and rotation by spherical linear interpolation along the shorter arc, with the
+ * same fraction used for every other attribute.
+ *
+ * FrameDecoder applies the motion: positions, rotations and scales are moved, and the
+ * higher-order spherical harmonics are rotated, so a reader of Frame needs no further
+ * step. A renderer that evaluates the stored attributes itself applies motion(t) as a
+ * model matrix and evaluates the harmonics with the view direction rotated by the inverse
+ * rotation.
+ */
 struct Motion {
-  double translation[3] = {0, 0, 0};
-  double rotation[4] = {0, 0, 0, 1};
-  double scale = 1;
+  double translation[3] = {0, 0, 0}; ///< Translation.
+  double rotation[4] = {0, 0, 0, 1}; ///< Unit quaternion, xyzw.
+  double scale = 1;                  ///< Uniform scale, positive.
+  /** @return True when the motion is exactly the identity. */
   bool isIdentity() const;
-  // Row-major 3x4: [R*s | t].
+  /**
+   * Writes the motion as a row-major 3x4 matrix, [R*s | t].
+   *
+   * @param[out] out  Receives the 12 matrix elements.
+   */
   void matrix(double out[12]) const;
 };
+/** Size of one stored motion sample, in bytes (eight f64). */
 constexpr uint64_t MotionSampleBytes = 64;
-// The one numerical descriptor motion samples are stored with: 8-byte words split into
-// four 16-bit fields, which entropy codes losslessly. `totalRows` is samples * 8.
+/**
+ * Returns the numerical descriptor motion samples are stored with: 8-byte words split
+ * into four 16-bit fields, entropy coded losslessly. Its totalRows is samples * 8.
+ *
+ * @param samples  Number of motion samples.
+ * @return The descriptor.
+ */
 Spec motionSamplesSpec(uint64_t samples);
-bool isMotionSamplesSpec(const Spec &, uint64_t totalRows, uint64_t samples);
-// Whether a capture declares motion; if it does, every chunk carries its samples.
-bool declaresMotion(const Header &);
-Bytes packMotionSamples(const std::vector<Motion> &);
-// Validates (finite, unit rotation within 1e-6, scale in (0, 1e6]) and renormalises the
-// rotation; throws vgs::Error otherwise.
-std::vector<Motion> unpackMotionSamples(const uint8_t *, size_t, uint64_t samples);
+/**
+ * Tells whether a descriptor is the motion samples descriptor for the given row and sample
+ * counts.
+ *
+ * @param spec       Descriptor to check.
+ * @param totalRows  The page's total rows.
+ * @param samples    The expected number of motion samples.
+ * @return True when @p spec matches motionSamplesSpec(@p samples) and @p totalRows.
+ */
+bool isMotionSamplesSpec(const Spec &spec, uint64_t totalRows, uint64_t samples);
+/**
+ * Tells whether a capture declares motion. If it does, every chunk carries its samples.
+ *
+ * @param header  The capture's header.
+ * @return True when the capture declares motion.
+ */
+bool declaresMotion(const Header &header);
+/**
+ * Serialises motion samples in the stored layout (see Motion).
+ *
+ * @param samples  The samples, one per sample point of the chunk.
+ * @return The stored bytes, MotionSampleBytes per sample.
+ */
+Bytes packMotionSamples(const std::vector<Motion> &samples);
+/**
+ * Parses stored motion samples.
+ *
+ * Validates each sample (finite values, unit rotation within 1e-6, scale in (0, 1e6]) and
+ * renormalises the rotation.
+ *
+ * @param data     Stored bytes.
+ * @param size     Size of @p data in bytes.
+ * @param samples  Expected number of samples.
+ * @return The samples.
+ * @throws Error  On invalid input.
+ */
+std::vector<Motion> unpackMotionSamples(const uint8_t *data, size_t size, uint64_t samples);
+/**
+ * Interpolates between two motion samples: linearly for translation and scale, and by
+ * spherical linear interpolation along the shorter arc for rotation.
+ *
+ * @param a         Motion at fraction 0.
+ * @param b         Motion at fraction 1.
+ * @param fraction  Interpolation fraction, 0 to 1.
+ */
 Motion interpolateMotion(const Motion &a, const Motion &b, double fraction);
-// The spherical harmonic rotation matrices for one rotation, in this format's coefficient
-// order (bands 1, 2 and 3: 3x3, 5x5, 7x7, row-major): rotated = M * stored.
+/**
+ * Computes the spherical harmonic rotation matrices for one rotation, in this format's
+ * coefficient order: rotated = M * stored.
+ *
+ * @param[in]  rotation  Unit quaternion, xyzw.
+ * @param[out] band1     Band 1, 3x3, row-major.
+ * @param[out] band2     Band 2, 5x5, row-major.
+ * @param[out] band3     Band 3, 7x7, row-major.
+ */
 void shRotationMatrices(const double rotation[4], double band1[9], double band2[25],
                         double band3[49]);
 
-// Owning frame arrays. Rotation is xyzw; scale and opacity are activated.
-// colorDc is RGB (0.5 + C0 * SH0); shRest is [splat][shCoefficients][RGB], with
-// three, eight or fifteen coefficients for SH degree 1, 2 or 3.
-// Inactive records are retained to keep stable indices within a chunk.
+/**
+ * Owning frame arrays.
+ *
+ * Inactive records are retained, so indices stay stable within a chunk; @ref active
+ * marks the live ones.
+ */
 struct Frame {
-  double seconds = 0;
+  double seconds = 0; ///< Time of the frame, in seconds.
+  /** Chunk the frame came from, and the sample it starts from. */
   int chunkIndex = 0, sampleIndex = 0;
-  float sampleAlpha = 0;
-  uint64_t count = 0;
+  float sampleAlpha = 0; ///< Fraction towards the next sample, 0 to 1.
+  uint64_t count = 0;    ///< Number of records in every array.
+  /**
+   * Per-record arrays. position: xyz. rotation: xyzw. scale and opacity: activated.
+   * colorDc: RGB, 0.5 + C0 * SH0. shRest: [splat][shCoefficients][RGB], with three, eight
+   * or fifteen coefficients for SH degree 1, 2 or 3.
+   */
   std::vector<float> position, rotation, scale, opacity, colorDc, shRest;
-  // The outward surface normal of every splat, xyz, in the frame's space; empty when the
-  // capture carries none, and zero for a splat of a group written without them.
+  /**
+   * Outward surface normal of every splat, xyz, in the frame's space. Empty when the
+   * capture carries none; zero for a splat of a group written without normals.
+   */
   std::vector<float> normal;
-  // Coefficients per splat in shRest; 0 when the frame was evaluated without SH.
+  /** Coefficients per splat in shRest; 0 when the frame was evaluated without SH. */
   int shCoefficients = 0;
-  std::vector<uint8_t> active;
+  std::vector<uint8_t> active; ///< One byte per record; non-zero where the record is live.
 };
-// Owns assembled attributes from one decoded chunk; no Qt or renderer
-// dependency. Construct once per chunk, then evaluate repeatedly. Throws
-// vgs::Error on invalid data.
+/**
+ * Evaluates frames from the assembled attributes of one decoded chunk.
+ *
+ * Has no Qt or renderer dependency. Construct once per chunk, then evaluate repeatedly.
+ * Throws vgs::Error on invalid data.
+ */
 class FrameDecoder {
 public:
-  // What the decoded chunk handed in holds, and so what can be asked of it.
-  //
-  // `Frame` is the whole of a frame: every base attribute, and the SH layers if they
-  // were decoded. `Positions` is the position attributes alone (see usedByPositions),
-  // which is all evaluatePositions reads and about a third of the base layer's decoding;
-  // a chunk built that way can only answer evaluatePositions, and evaluate throws.
+  /**
+   * What the decoded chunk passed to the constructor holds, and therefore which requests
+   * it can answer.
+   *
+   * - Frame: the whole frame, with every base attribute and the SH layers if they were
+   *   decoded.
+   * - Positions: the position attributes alone (see usedByPositions()), which is all
+   *   evaluatePositions() reads and about a third of the base layer's decoding. A chunk
+   *   built this way answers only evaluatePositions(); evaluate() throws.
+   */
   enum class Contents { Frame, Positions };
 
-  // The attributes evaluatePositions reads. A caller that decodes pages itself and only
-  // wants positions keeps these and skips the rest of the base layer.
+  /**
+   * Tells whether evaluatePositions() reads an attribute. A caller that decodes pages
+   * itself and only needs positions keeps these and skips the rest of the base layer.
+   *
+   * @param attribute  Attribute ID.
+   */
   static bool usedByPositions(uint32_t attribute);
 
-  // secondsPerTick comes from the header (timeNumerator / timeDenominator), which the
-  // encoder takes from the source; the default is only a fallback, 30 Hz.
-  explicit FrameDecoder(const DecodedChunk &, double secondsPerTick = 1.0 / 30.0,
-                        Contents = Contents::Frame);
+  /**
+   * Assembles a decoded chunk for evaluation.
+   *
+   * @param chunk           The decoded chunk.
+   * @param secondsPerTick  From the header (timeNumerator / timeDenominator), which the
+   *                        encoder takes from the source; the default, 30 Hz, is only a
+   *                        fallback.
+   * @param contents        What @p chunk holds; see Contents.
+   * @throws Error  On invalid data.
+   */
+  explicit FrameDecoder(const DecodedChunk &chunk, double secondsPerTick = 1.0 / 30.0,
+                        Contents contents = Contents::Frame);
+  /** @return What the chunk holds. */
   Contents contents() const { return held; }
+  /**
+   * Evaluates the frame at a normalised time within the chunk.
+   *
+   * @param normalizedTime  Position within the chunk, in [0, 1).
+   * @param includeSh       Whether to evaluate the higher-order SH.
+   * @throws Error  When the chunk holds Contents::Positions only, or on invalid data.
+   */
   Frame evaluate(double normalizedTime, bool includeSh = true) const;
-  // The same, into a frame the caller keeps. A frame of a quarter of a million splats is
-  // tens of megabytes of arrays, and returning one by value allocates and zero-fills all
-  // of them every call, only to overwrite them immediately. Handing the same frame back
-  // reuses the buffers: resizing to a size a vector already has does nothing.
-  //
-  // `pieces` above 1 splits the splats into that many ranges and hands them to
-  // `parallel`, which runs body(0) .. body(count - 1) however it likes and returns when
-  // all are done. Every splat is computed from shared tables and from nothing another
-  // splat writes, so the frame is the same bit for bit however it is split. With 1, or
-  // without `parallel`, all of it runs on the calling thread.
+  /**
+   * Parallel-for used by evaluateInto(): runs body(0) to body(count - 1) in any manner and
+   * returns when all have finished.
+   */
   using Parallel =
-      std::function<void(size_t count, const std::function<void(size_t)> &body)>;
-  void evaluateInto(double normalizedTime, bool includeSh, Frame *, size_t pieces = 1,
+      std::function<void(size_t count, const std::function<void(size_t index)> &body)>;
+  /**
+   * As evaluate(), into a frame the caller keeps.
+   *
+   * A frame of a quarter of a million splats holds tens of megabytes of arrays, and
+   * returning one by value allocates and zero-fills all of them on every call. Passing the
+   * same frame back reuses its buffers: resizing a vector to its current size does
+   * nothing.
+   *
+   * With @p pieces above 1, the splats are split into that many ranges and handed to
+   * @p parallel. Every splat is computed from shared tables and from nothing another splat
+   * writes, so the frame is bit-identical however it is split. With 1, or without
+   * @p parallel, everything runs on the calling thread.
+   *
+   * @param normalizedTime  Position within the chunk, in [0, 1).
+   * @param includeSh       Whether to evaluate the higher-order SH.
+   * @param[in,out] out     Frame to fill; its buffers are reused.
+   * @param pieces          Number of ranges to split the splats into.
+   * @param parallel        Optional parallel-for; see Parallel.
+   * @throws Error  When the chunk holds Contents::Positions only, or on invalid data.
+   */
+  void evaluateInto(double normalizedTime, bool includeSh, Frame *out, size_t pieces = 1,
                     const Parallel &parallel = {}) const;
-  // Positions alone, as [splat][xyz]. A renderer that evaluates everything else on the
-  // GPU still needs these on the CPU when it sorts splats by depth there, and reading
-  // them back from the GPU costs tens of milliseconds on a phone.
-  void evaluatePositions(double normalizedTime, std::vector<float> *) const;
-  // The chunk's motion at a normalised time, and whether it has any. Every evaluation
-  // above has already applied it.
+  /**
+   * Evaluates positions alone, as [splat][xyz].
+   *
+   * A renderer that evaluates everything else on the GPU still needs positions on the CPU
+   * when it sorts splats by depth there, and reading them back from the GPU costs tens of
+   * milliseconds on a phone.
+   *
+   * @param normalizedTime  Position within the chunk, in [0, 1).
+   * @param[out] out        Receives 3 floats per splat; its buffer is reused.
+   */
+  void evaluatePositions(double normalizedTime, std::vector<float> *out) const;
+  /**
+   * @return True when the chunk carries motion samples. Every evaluation above has
+   *         already applied the motion.
+   */
   bool hasMotion() const { return !motionSamples.empty(); }
+  /**
+   * @param normalizedTime  Position within the chunk, in [0, 1).
+   * @return The chunk's motion at that time.
+   */
   Motion motion(double normalizedTime) const;
 
 private:
