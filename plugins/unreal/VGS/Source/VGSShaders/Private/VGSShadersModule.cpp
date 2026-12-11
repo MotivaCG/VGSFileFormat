@@ -47,3 +47,16 @@ void FVGSTracksEvaluateCS::ModifyCompilationEnvironment(const FGlobalShaderPermu
 }
 
 IMPLEMENT_GLOBAL_SHADER(FVGSTracksEvaluateCS, "/Plugin/VGS/Private/VGSTracks.usf", "MainCS", SF_Compute);
+
+bool FVGSClusterBoundsCS::ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
+{
+	return IsFeatureLevelSupported(Parameters.Platform, ERHIFeatureLevel::SM5);
+}
+
+void FVGSClusterBoundsCS::ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment)
+{
+	FGlobalShader::ModifyCompilationEnvironment(Parameters, OutEnvironment);
+	OutEnvironment.SetDefine(TEXT("THREADGROUP_SIZE"), ThreadGroupSize);
+}
+
+IMPLEMENT_GLOBAL_SHADER(FVGSClusterBoundsCS, "/Plugin/VGS/Private/VGSClusterBounds.usf", "MainCS", SF_Compute);

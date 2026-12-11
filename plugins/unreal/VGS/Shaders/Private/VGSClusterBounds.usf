@@ -1,0 +1,89 @@
+// The renderer's clusters for an instant evaluated on the GPU (VGSPacked.usf, VGSTracks.usf):
+// one thread group per cluster reduces the box around its live splats. A cluster's records
+// are slots First to First + Count - 1 of the evaluated records (ClusterRanges).
+//
+// Each splat reaches BoundsScale times its largest scale from its centre, as Epic's cluster
+// builder takes it (GaussianSplatClusterBuilder.cpp, ComputeClusterBounds), so that a cluster
+// culled by its box has nothing on screen. A splat not alive at the instant has no size and
+// no opacity (WriteInactive) and is left out. A cluster with no live splat gets no records:
+// the renderer then reserves, shades and draws nothing for it.
+
+#include "/Engine/Private/Common.ush"
+#include "/Engine/Private/ComputeShaderUtils.ush"
+#define GPU_SIMULATION 1
+#include "/Plugin/VGS/Shared/VGSSplatShared.h"
+
+// FVGSSplatCluster (VGSSplatCluster.h, VGSSplatCommon.ush), three float4s.
+struct FVGSClusterRecord
+{
+	float3 BoundsMin;
+	uint SplatOffset;
+	float3 BoundsMax;
+	uint SplatCount;
+	uint Level;
+	float Error;
+	uint ParentIndex;
+	uint Padding;
+};
+
+StructuredBuffer<uint2> ClusterRanges;
+ByteAddressBuffer Splats;
+uint SplatStride;
+uint Clusters;
+float BoundsScale;
+RWStructuredBuffer<FVGSClusterRecord> RWClusters;
+
+groupshared float3 GroupMin[THREADGROUP_SIZE];
+groupshared float3 GroupMax[THREADGROUP_SIZE];
+
+[numthreads(THREADGROUP_SIZE, 1, 1)]
+void MainCS(uint3 GroupId : SV_GroupID, uint GroupThreadIndex : SV_GroupIndex)
+{
+	const uint Cluster = GetUnWrappedDispatchGroupId(GroupId);
+	if (Cluster >= Clusters)
+	{
+		return;
+	}
+	const uint2 Range = ClusterRanges[Cluster];
+	float3 Lo = POSITIVE_INFINITY;
+	float3 Hi = -POSITIVE_INFINITY;
+	for (uint Local = GroupThreadIndex; Local < Range.y; Local += THREADGROUP_SIZE)
+	{
+		const uint Offset = (Range.x + Local) * SplatStride;
+		const float3 Scale = asfloat(Splats.Load3(Offset + FVGSSplatShared::EFloat_ScaleOffset));
+		const float Opacity = asfloat(Splats.Load(Offset + FVGSSplatShared::EFloat_ColorOpacityOffset + 12u));
+		if (Opacity > 0.0f && any(Scale != 0.0f))
+		{
+			const float3 Position = asfloat(Splats.Load3(Offset + FVGSSplatShared::EFloat_PositionOffset));
+			const float Extent = BoundsScale * max3(abs(Scale.x), abs(Scale.y), abs(Scale.z));
+			Lo = min(Lo, Position - Extent);
+			Hi = max(Hi, Position + Extent);
+		}
+	}
+	GroupMin[GroupThreadIndex] = Lo;
+	GroupMax[GroupThreadIndex] = Hi;
+	GroupMemoryBarrierWithGroupSync();
+	for (uint Half = THREADGROUP_SIZE / 2u; Half > 0u; Half >>= 1u)
+	{
+		if (GroupThreadIndex < Half)
+		{
+			GroupMin[GroupThreadIndex] = min(GroupMin[GroupThreadIndex], GroupMin[GroupThreadIndex + Half]);
+			GroupMax[GroupThreadIndex] = max(GroupMax[GroupThreadIndex], GroupMax[GroupThreadIndex + Half]);
+		}
+		GroupMemoryBarrierWithGroupSync();
+	}
+	if (GroupThreadIndex == 0u)
+	{
+		const bool bAlive = all(GroupMin[0] <= GroupMax[0]);
+		FVGSClusterRecord Out;
+		Out.BoundsMin = bAlive ? GroupMin[0] : 0.0f;
+		Out.SplatOffset = Range.x;
+		Out.BoundsMax = bAlive ? GroupMax[0] : 0.0f;
+		Out.SplatCount = bAlive ? Range.y : 0u;
+		Out.Level = 0u;
+		Out.Error = 0.0f;
+		Out.ParentIndex = ~0u;
+		Out.Padding = 0u;
+		RWClusters[Cluster] = Out;
+	}
+}

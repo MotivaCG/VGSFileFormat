@@ -1,6 +1,7 @@
-// VGS: a copy of Epic's GaussianSplat renderer (UE 5.9.0, CL 60351404), renamed by plugins/unreal/tools/copy_epic_splat_renderer.py.
+// VGS: a copy of Epic's GaussianSplat renderer (UE 5.9.0, CL 61469031), renamed by plugins/unreal/tools/copy_epic_splat_renderer.py.
 // What VGS changed is marked "VGS CHANGE"; see plugins/unreal/EPIC_RENDERER_COPY.md.
 // Copyright Epic Games, Inc. All Rights Reserved.
+// Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 // Fused post-blend inverse tone curve + composite. Applies the inverse curve to the
 // splat scratch, then composites onto SceneColor via ROP premultiplied alpha-over.
@@ -34,7 +35,9 @@ float Strength;
 float InverseToneCurveLUTEdge;
 
 // VGS CHANGE: the capture's intensity, a scale on its linear colour; and whether the
-// scratch holds sRGB values (VGSSplatShading.usf, BlendInSRGB) or Epic's linear ones.
+// scratch holds sRGB values (1, VGSSplatShading.usf, BlendInSRGB) or Epic's linear ones (0);
+// 2 is a target several proxies shared (tile rendering), holding each splat's final colour
+// encoded (VGSEncodeColor), which only needs decoding.
 float Intensity;
 uint BlendInSRGB;
 
@@ -161,7 +164,11 @@ void MainPS(
 	// premultiply again for the composite. Epic avoids unpremultiplying because of artefacts
 	// in faint gradients; making the blend linear needs it, so faint pixels are guarded.
 	float3 Blended;
-	if (BlendInSRGB != 0u)
+	if (BlendInSRGB == 2u)
+	{
+		Blended = VGSDecodeColor(Splat.rgb / max(Opacity, 1e-3f)) * Opacity;
+	}
+	else if (BlendInSRGB != 0u)
 	{
 		float3 ColorSRGB = saturate(Splat.rgb / max(Opacity, 1e-3f));
 		if (GradeActive != 0u)

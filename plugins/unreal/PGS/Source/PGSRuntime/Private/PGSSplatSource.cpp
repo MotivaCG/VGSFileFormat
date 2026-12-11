@@ -31,7 +31,10 @@ void FPGSSplatSource::Collect_RenderThread(FRDGBuilder& GraphBuilder, const FSce
 	}
 
 	Proxy.NumSplats = Gpu->NumSplats;
-	Proxy.NumLOD0Splats = 0; // one level of detail
+	// One level of detail.
+	Proxy.LODSplatCounts = { Gpu->NumSplats };
+	Proxy.FinestLODLevel = 0;
+	Proxy.FinestResidentSplatOffset = 0;
 	// Harmonics off is a lower degree over the same records: the stride is what steps them.
 	Proxy.SHDegree = Look.bSphericalHarmonics ? Gpu->SHDegree : 0;
 	Proxy.SHCoordinateSpace = EPGSSplatCoordinateSpace::LH_FRU; // the file's space is the local space
@@ -48,9 +51,7 @@ void FPGSSplatSource::Collect_RenderThread(FRDGBuilder& GraphBuilder, const FSce
 	Proxy.BufferFormat = Gpu->bQuantized ? 1u : 0u;
 	if (Gpu->bQuantized)
 	{
-		const vgsunreal::Quantization& Q = Gpu->Quantization;
-		Proxy.PositionScale = FVector3f(Q.positionScale[0], Q.positionScale[1], Q.positionScale[2]);
-		Proxy.PositionBias = FVector3f(Q.positionBias[0], Q.positionBias[1], Q.positionBias[2]);
+		const vgsunreal::Quantization& Q = Gpu->Quantization; // positions: their clusters' boxes
 		Proxy.ScaleScale = FVector3f(Q.scaleScale[0], Q.scaleScale[1], Q.scaleScale[2]);
 		Proxy.ScaleBias = FVector3f(Q.scaleBias[0], Q.scaleBias[1], Q.scaleBias[2]);
 		Proxy.ColorScale = FVector4f(Q.colorScale[0], Q.colorScale[1], Q.colorScale[2], Q.colorScale[3]);
@@ -60,6 +61,7 @@ void FPGSSplatSource::Collect_RenderThread(FRDGBuilder& GraphBuilder, const FSce
 	}
 	Proxy.ClusterBuffer = Gpu->Clusters;
 	Proxy.NumClusters = Gpu->Clusters.IsValid() ? Gpu->NumClusters : 0;
+	Proxy.ClusterBoxBuffer = Gpu->ClusterBoxes;
 	Proxy.NormalBuffer = Gpu->Normals;
 	Proxy.bNormalsFaceCamera = Gpu->bNormalsFaceCamera;
 

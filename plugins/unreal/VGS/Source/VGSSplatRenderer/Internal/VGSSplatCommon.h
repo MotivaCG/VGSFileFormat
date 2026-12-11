@@ -1,6 +1,7 @@
-// VGS: a copy of Epic's GaussianSplat renderer (UE 5.9.0, CL 60351404), renamed by plugins/unreal/tools/copy_epic_splat_renderer.py.
+// VGS: a copy of Epic's GaussianSplat renderer (UE 5.9.0, CL 61469031), renamed by plugins/unreal/tools/copy_epic_splat_renderer.py.
 // What VGS changed is marked "VGS CHANGE"; see plugins/unreal/EPIC_RENDERER_COPY.md.
 // Copyright Epic Games, Inc. All Rights Reserved.
+// Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #pragma once
 
@@ -9,6 +10,8 @@
 #include "VGSSplatDefinitions.h"
 
 #include "VGSSplatCommon.generated.h"
+
+VGSSPLATRENDERER_API DECLARE_LOG_CATEGORY_EXTERN(LogVGSSplat, Log, All);
 
 // Coordinate space used for SH evaluation.
 UENUM()
@@ -28,8 +31,8 @@ enum class EVGSSplatCoordinateSpace : uint8
 UENUM()
 enum class EVGSSplatClusterGrouping : uint8
 {
-	// Disabled
-	None UMETA(DisplayName = "None"),
+	// Upgraded to Sequential when building runtime data
+	None UMETA(Hidden),
 
 	// Sequential grouping
 	Sequential UMETA(DisplayName = "Sequential"),
@@ -50,6 +53,7 @@ namespace VGSSplatCommon
 	static constexpr int32 MaxSupportedSHDegree = 3;
 	static constexpr float SplatBoundsScale = UE_SQRT_2 * GAUSSIAN_SPLAT_RADIUS;
 	static constexpr int32 MinSplatsPerCluster = 16;
+	static constexpr int32 MaxSplatsPerCluster = 1024;
 
 	inline int32 GetSHDimension(int32 SHDegree)
 	{

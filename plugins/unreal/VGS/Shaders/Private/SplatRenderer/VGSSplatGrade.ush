@@ -1,5 +1,6 @@
 // VGS: not Epic's. The capture's colour grade, shared by the composite
-// (VGSSplatInverseToneCurvePostBlend.usf) and the lit pass (VGSSplatGBuffer.usf).
+// (VGSSplatInverseToneCurvePostBlend.usf), the lit pass (VGSSplatGBuffer.usf) and, for
+// tile rendering, the shading pass (VGSSplatShading.usf).
 
 #pragma once
 
@@ -19,6 +20,19 @@ float3 VGSSRGBToLinear(float3 C)
 float3 VGSLinearToSRGB(float3 C)
 {
 	return select(C > 0.0031308f, 1.055f * pow(C, 1.0f / 2.4f) - 0.055f, C * 12.92f);
+}
+
+// A linear colour, values above 1 and below 0 included, as sRGB-encoded values: what splats of
+// several captures blend in when they share a target (tile rendering; VGSSplatShading.usf,
+// VGSTileColor). The curve is the sRGB one, extended beyond [0, 1] and mirrored below 0.
+float3 VGSEncodeColor(float3 Linear)
+{
+	return sign(Linear) * VGSLinearToSRGB(abs(Linear));
+}
+
+float3 VGSDecodeColor(float3 Encoded)
+{
+	return sign(Encoded) * VGSSRGBToLinear(abs(Encoded));
 }
 
 // The colour of a pixel the splats barely cover is the scratch divided by a tiny opacity,

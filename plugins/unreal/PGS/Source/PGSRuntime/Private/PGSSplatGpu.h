@@ -30,6 +30,8 @@ public:
 	TRefCountPtr<FRDGPooledBuffer> Normals; // null when the asset has none
 	FShaderResourceViewRHIRef NormalsSRV; // of Normals, for the shadow pass's vertex factory
 	TRefCountPtr<FRDGPooledBuffer> Clusters; // null when it has none
+	TRefCountPtr<FRDGPooledBuffer> ClusterBoxes; // the clusters' boxes for the shadow passes (VGSSplatClusterBoxes.ush)
+	FShaderResourceViewRHIRef ClusterBoxesSRV; // of ClusterBoxes, for the shadow pass's vertex factory
 
 	// Valid from construction.
 	uint32 NumSplats = 0;

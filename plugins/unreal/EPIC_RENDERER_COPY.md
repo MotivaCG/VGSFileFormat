@@ -1,6 +1,6 @@
 # VGSSplatRenderer: a copy of Epic's Gaussian Splat renderer
 
-**This is Epic's code, copied from Unreal Engine 5.9.0 (CL 60351404) and changed in a few
+**This is Epic's code, copied from Unreal Engine 5.9.0 final (CL 61469031; until 2026-12-10, the preview, CL 60351404) and changed in a few
 places. When the plugin moves to another engine version, the copy has to be taken again
 from that version and the changes applied again.** The steps are at the end.
 
@@ -202,6 +202,29 @@ All marked `VGS CHANGE`; `tools/vgs_renderer_changes.patch` is the exact diff.
     correspondence inside a chunk; CPU playback and chunk changes supply actor motion only.
     `VGSSplatMotionDebug.*` supplies optional development readback before TSR, gated by
     `r.VGSSplat.Debug.MotionReadback` and absent in Shipping builds.
+20. **Clusters from the capture** (2026-12-10, with 5.9 final, where clusters are
+    mandatory and quantized positions are relative to each cluster's box). A source fills the
+    proxy's cluster buffer itself: VGS from the file's clusters (`cluster_boxes` and
+    `cluster_ids`, see FORMAT.md), boxes measured on the GPU each frame around the live
+    splats; CPU playback and files without them, runs of 256 records. Quantized shadow
+    casters (`VGSSplatClusterBoxes.ush`, the proxy's `ClusterBoxBuffer`) find a splat's
+    cluster by binary search in a typed buffer of two `uint4` per cluster.
+21. **Tile rendering for several captures** (`r.VGSSplat.TileRendering`: 0 off, 1 always,
+    2, the default, when a view draws more than one dataset). Epic's tiles sort every
+    proxy's splats together; Epic turns them off for the inverse tone curve and keeps one
+    colour treatment per view. Here each splat carries its own proxy's: the shading pass
+    (`VGSTileColor` in `VGSSplatShading.usf`) grades, linearises, applies the proxy's
+    inverse tone curve LUT, intensity and working colour space per splat, and writes the
+    shared target encoded (`TileColorMode` 1, sign-preserving sRGB, `VGSEncodeColor` in
+    `VGSSplatGrade.ush`) when any proxy blends in sRGB, or linear (2) otherwise; the
+    composite decodes (`BlendInSRGB` 2) and applies pre-exposure.
+22. **One renderer for VGS and PGS** (`Internal/SplatRendererShare.h`, a modular feature
+    `ISplatRendererShare`, ABI-checked). Each plugin's copy registers; in a view where more
+    than one draws, the last by name (VGS) leads: it collects the others' proxies and draws
+    them all in one sort, and the others skip their unlit pass.
+23. **5.9 final rename** (`copy_epic_splat_renderer.py`): `GAUSSIANSPLAT_API` (the log
+    category, now in Epic's runtime module) becomes the renderer's export macro;
+    `LogVGSSplat` is defined in `VGSSplatRendererModule.cpp`.
 
 ### The LUTs
 

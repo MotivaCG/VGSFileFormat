@@ -49,6 +49,8 @@ class FVGSPackedEvaluateCS : public FGlobalShader
 		SHADER_PARAMETER(float, DensityExponent)
 		SHADER_PARAMETER(uint32, SplatStride)
 		SHADER_PARAMETER_RDG_BUFFER_UAV(RWByteAddressBuffer, RWSplatBuffer)
+		SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint>, ClusterRecords) // the record each slot holds
+		SHADER_PARAMETER(uint32, HasClusterRecords)
 		SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint>, Normals)
 		SHADER_PARAMETER(uint32, HasNormals)
 		SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<uint>, RWNormalBuffer)
@@ -88,8 +90,37 @@ class FVGSTracksEvaluateCS : public FGlobalShader
 		SHADER_PARAMETER(float, DensityExponent)
 		SHADER_PARAMETER(uint32, SplatStride)
 		SHADER_PARAMETER_RDG_BUFFER_UAV(RWByteAddressBuffer, RWSplatBuffer)
+		SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint>, ClusterRecords) // the record each slot holds
+		SHADER_PARAMETER(uint32, HasClusterRecords)
 		SHADER_PARAMETER(uint32, HasNormals)
 		SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<uint>, RWNormalBuffer)
+	END_SHADER_PARAMETER_STRUCT()
+
+	static constexpr int32 ThreadGroupSize = 64;
+
+	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters);
+	static void ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment);
+};
+
+/**
+ * The renderer's clusters (FVGSSplatCluster) for an evaluated instant: each cluster's box
+ * around the splats alive in it, reaching as far as Epic's cluster builder reaches (its
+ * largest scale times BoundsScale), with no records counted when none is alive, so the
+ * renderer culls, bins and shades nothing of it (Shaders/Private/VGSClusterBounds.usf).
+ * One thread group per cluster.
+ */
+class FVGSClusterBoundsCS : public FGlobalShader
+{
+	DECLARE_EXPORTED_GLOBAL_SHADER(FVGSClusterBoundsCS, VGSSHADERS_API);
+	SHADER_USE_PARAMETER_STRUCT(FVGSClusterBoundsCS, FGlobalShader);
+
+	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
+		SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint2>, ClusterRanges) // first slot, count
+		SHADER_PARAMETER_RDG_BUFFER_SRV(ByteAddressBuffer, Splats)
+		SHADER_PARAMETER(uint32, SplatStride)
+		SHADER_PARAMETER(uint32, Clusters)
+		SHADER_PARAMETER(float, BoundsScale)
+		SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<FVGSClusterRecord>, RWClusters)
 	END_SHADER_PARAMETER_STRUCT()
 
 	static constexpr int32 ThreadGroupSize = 64;

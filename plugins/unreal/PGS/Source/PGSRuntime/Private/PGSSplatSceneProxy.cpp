@@ -49,13 +49,14 @@ void FPGSSplatSceneProxy::CreateRenderThreadResources(FRHICommandListBase& RHICm
 	Parameters.BufferFormat = Gpu->bQuantized ? 1u : 0u;
 	if (Gpu->bQuantized)
 	{
-		const vgsunreal::Quantization& Q = Gpu->Quantization;
-		Parameters.PositionScale = FVector3f(Q.positionScale[0], Q.positionScale[1], Q.positionScale[2]);
-		Parameters.PositionBias = FVector3f(Q.positionBias[0], Q.positionBias[1], Q.positionBias[2]);
+		const vgsunreal::Quantization& Q = Gpu->Quantization; // positions: their clusters' boxes
 		Parameters.ScaleScale = FVector3f(Q.scaleScale[0], Q.scaleScale[1], Q.scaleScale[2]);
 		Parameters.ScaleBias = FVector3f(Q.scaleBias[0], Q.scaleBias[1], Q.scaleBias[2]);
 		Parameters.OpacityQuantization = FVector2f(Q.colorScale[3], Q.colorBias[3]);
 	}
+	// Quantized positions are relative to their clusters' boxes (VGSSplatClusterBoxes.ush).
+	Parameters.ClusterBoxes = Gpu->ClusterBoxesSRV;
+	Parameters.NumClusters = Gpu->bQuantized ? Gpu->NumClusters : 0u;
 	Parameters.PointScale = Settings.PointScale;
 	Parameters.OpacityScale = Settings.OpacityScale;
 	Parameters.Normals = Gpu->NormalsSRV;

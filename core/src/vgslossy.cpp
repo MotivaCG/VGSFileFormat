@@ -818,24 +818,47 @@ DecodedChunk lossyChunk(const DecodedChunk &source, uint32_t shDegree, const Los
     }
   }
 
-  // ---- order: by bone, then along a Morton curve through the rest positions
+  // ---- order: clusters of neighbours where each track first shows (detail::clusterOrder,
+  // as encoding 0 orders its runs), and inside a cluster by bone, then along a Morton
+  // curve through the rest positions, so that rows of one bone stay together.
   std::vector<size_t> order(n);
-  std::iota(order.begin(), order.end(), size_t(0));
+  std::vector<uint32_t> clusterSizes;
   {
-    int64_t lo[3] = {INT64_MAX, INT64_MAX, INT64_MAX};
+    double lo[3] = {1e300, 1e300, 1e300}, hi[3] = {-1e300, -1e300, -1e300};
+    for (size_t t = 0; t < n; ++t)
+      for (int i = 0; i < 3; ++i) {
+        lo[i] = std::min(lo[i], P(t, first[t], i));
+        hi[i] = std::max(hi[i], P(t, first[t], i));
+      }
+    std::vector<uint32_t> q(n * 3), items(n);
+    for (size_t t = 0; t < n; ++t) {
+      items[t] = uint32_t(t);
+      for (int i = 0; i < 3; ++i) {
+        const double span = std::max(hi[i] - lo[i], 1e-9);
+        q[t * 3 + size_t(i)] = uint32_t(std::min(2097151.0, std::max(0.0, (P(t, first[t], i) - lo[i]) / span * 2097151.0)));
+      }
+    }
+    detail::clusterOrder(q.data(), items.data(), n, std::min(1024u, std::max(16u, o.clusterRecords)), clusterSizes);
+    int64_t localLo[3] = {INT64_MAX, INT64_MAX, INT64_MAX};
     for (const auto &tr : tracks)
       for (int i = 0; i < 3; ++i)
-        lo[i] = std::min(lo[i], tr.local[i]);
+        localLo[i] = std::min(localLo[i], tr.local[i]);
     std::vector<uint64_t> key(n);
     for (size_t t = 0; t < n; ++t) {
-      int64_t q[3];
+      int64_t lq[3];
       for (int i = 0; i < 3; ++i)
-        q[i] = std::min<int64_t>(tracks[t].local[i] - lo[i], 2097151);
-      key[t] = morton(q);
+        lq[i] = std::min<int64_t>(tracks[t].local[i] - localLo[i], 2097151);
+      key[t] = morton(lq);
     }
-    std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
-      return boneLabel[bone[a]] != boneLabel[bone[b]] ? boneLabel[bone[a]] < boneLabel[bone[b]] : key[a] < key[b];
-    });
+    size_t at = 0;
+    for (uint32_t size : clusterSizes) {
+      std::stable_sort(items.begin() + ptrdiff_t(at), items.begin() + ptrdiff_t(at + size), [&](uint32_t a, uint32_t b) {
+        return boneLabel[bone[a]] != boneLabel[bone[b]] ? boneLabel[bone[a]] < boneLabel[bone[b]] : key[a] < key[b];
+      });
+      at += size;
+    }
+    for (size_t t = 0; t < n; ++t)
+      order[t] = items[t];
   }
 
   // ---- the chunk
@@ -928,6 +951,20 @@ DecodedChunk lossyChunk(const DecodedChunk &source, uint32_t shDegree, const Los
       out.pages.push_back(page(TrackShLabels, 1, packedSpec(n, 4, {16, 16}), std::move(labels)));
     if (withNormals)
       out.pages.push_back(page(Normals, 1, bytesSpec(n, 2), std::move(normals)));
+    // Tracks are stored cluster by cluster; the boxes are measured by the encoder once the
+    // chunk is written.
+    if (clusterSizes.size() <= 65536) {
+      Bytes ids, table(clusterSizes.size() * ClusterWords * 4, 0);
+      for (size_t k = 0; k < clusterSizes.size(); ++k) {
+        std::memcpy(table.data() + k * ClusterWords * 4, &clusterSizes[k], 4);
+        for (uint32_t i = 0; i < clusterSizes[k]; ++i) {
+          ids.push_back(uint8_t(k));
+          ids.push_back(uint8_t(k >> 8));
+        }
+      }
+      out.pages.push_back(page(ClusterIds, 1, bytesSpec(n, 2), std::move(ids)));
+      out.pages.push_back(page(ClusterBoxes, 0, packedSpec(clusterSizes.size() * ClusterWords, 4, {16, 16}), std::move(table)));
+    }
   }
   return out;
 }

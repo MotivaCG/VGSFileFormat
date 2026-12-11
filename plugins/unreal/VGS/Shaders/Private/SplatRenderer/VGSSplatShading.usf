@@ -1,6 +1,7 @@
-// VGS: a copy of Epic's GaussianSplat renderer (UE 5.9.0, CL 60351404), renamed by plugins/unreal/tools/copy_epic_splat_renderer.py.
+// VGS: a copy of Epic's GaussianSplat renderer (UE 5.9.0, CL 61469031), renamed by plugins/unreal/tools/copy_epic_splat_renderer.py.
 // What VGS changed is marked "VGS CHANGE"; see plugins/unreal/EPIC_RENDERER_COPY.md.
 // Copyright Epic Games, Inc. All Rights Reserved.
+// Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 //#include "/Plugin/VGS/Shared/VGSSplatShared.h"
 #include "/Engine/Private/Common.ush"
@@ -24,18 +25,15 @@
 #if SHADER_DEBUG
 	// Pipeline debug configurations are enabled with shader constants
 	uint DebugGpuDrivenPipeline;
-	uint DebugClustering;
 	uint DebugFrustumCull;
 	uint DebugWriteSortKeys;
 
 	#define GAUSSIAN_SPLAT_GPU_DRIVEN_PIPELINE (DebugGpuDrivenPipeline != 0u)
-	#define GAUSSIAN_SPLAT_CLUSTERING (DebugClustering != 0u)
 	#define FRUSTUM_CULL (DebugFrustumCull != 0u)
 	#define GAUSSIAN_SPLAT_WRITE_SORT_KEYS (DebugWriteSortKeys != 0u)
 #else
 	// Production environment forces preferred execution
 	#define GAUSSIAN_SPLAT_GPU_DRIVEN_PIPELINE 1
-	#define GAUSSIAN_SPLAT_CLUSTERING 1
 	#define FRUSTUM_CULL 1
 	#define GAUSSIAN_SPLAT_WRITE_SORT_KEYS 1
 #endif
@@ -54,13 +52,15 @@ float4x4 WorldToLocal;
 
 // Buffer
 int NumSplats;
+uint SplatIndexOffset;
+uint EnableTile;
+float4 TilePixelRect;
+uint2 TileSortKeys;
 ByteAddressBuffer VGSSplatBuffer;
 
 // Compression
 int BufferFormat;
 int BufferStride;
-float3 PositionScale;
-float3 PositionBias;
 float3 ScaleScale;
 float3 ScaleBias;
 float3 SHScale;
@@ -71,6 +71,37 @@ float4 ColorBias;
 // Spherical harmonics
 uint SHCoordinateSpace;
 uint BlendInSRGB; // VGS CHANGE: see CalculateColor
+
+// VGS CHANGE: in a target several proxies share (tile rendering), each splat's colour is made
+// final here (FVGSSplatTileColorParameters): the grade, the inverse tone curve, the intensity,
+// as VGSSplatInverseToneCurvePostBlend.usf does for a proxy drawn alone.
+#include "VGSSplatGrade.ush" // Grade, Tint, GradeActive
+uint TileColorMode;
+float Intensity;
+uint TileInverseToneCurve;
+Texture3D InverseToneCurveLUT;
+SamplerState InverseToneCurveLUTSampler;
+float InverseToneCurveStrength;
+float InverseToneCurveLUTEdge;
+
+float3 VGSTileColor(float3 Color)
+{
+	float3 ColorSRGB = BlendInSRGB != 0u ? saturate(Color) : max(Color, 6.10352e-5);
+	if (GradeActive != 0u)
+	{
+		ColorSRGB = VGSApplyGrade(saturate(ColorSRGB), 1.0f);
+	}
+	float3 Linear = VGSSRGBToLinear(ColorSRGB);
+	if (TileInverseToneCurve != 0u)
+	{
+		// As SampleLUT_Trilinear in VGSSplatInverseToneCurvePostBlend.usf.
+		const float Edge = InverseToneCurveLUTEdge;
+		const float3 UVW = saturate(Linear) * ((Edge - 1.0f) / Edge) + (0.5f / Edge);
+		Linear = lerp(Linear, InverseToneCurveLUT.SampleLevel(InverseToneCurveLUTSampler, UVW, 0).rgb, InverseToneCurveStrength);
+	}
+	Linear = SRGBColorToWorkingColorSpace(Linear) * Intensity;
+	return TileColorMode == 1u ? VGSEncodeColor(Linear) : Linear;
+}
 uint Antialiased; // VGS CHANGE: trained with anti-aliasing; see ProjectVGSSplat
 
 // Per-component overrides
@@ -98,7 +129,7 @@ float4x4 PreviousLocalToWorld;
 uint MotionHistoryValid;
 RWStructuredBuffer<float2> RWShadedMotionBuffer;
 
-float2 VGSSplatObjectMotion(uint Index, float3 Position)
+float2 VGSSplatObjectMotion(uint Index, float3 Position, FVGSSplatCluster Cluster)
 {
 	if (MotionHistoryValid == 0u) return 0;
 	const uint Offset = Index * BufferStride;
@@ -114,7 +145,9 @@ float2 VGSSplatObjectMotion(uint Index, float3 Position)
 	{
 		const uint2 P = PreviousSplats.Load2(Offset);
 		const uint Mask = (1u << 21) - 1u;
-		PreviousPosition = float3((P.y >> 10) & Mask, ((P.x >> 21) | (P.y << 11)) & Mask, P.x & Mask) * PositionScale + PositionBias;
+		// Quantized records are static (PGS): the previous frame's are in the same clusters.
+		PreviousPosition = float3((P.y >> 10) & Mask, ((P.x >> 21) | (P.y << 11)) & Mask, P.x & Mask)
+			* FVGSSplatShared::GetQuantizedPositionScale(Cluster.BoundsMin, Cluster.BoundsMax) + Cluster.BoundsMin;
 	}
 	const float3 CurrentWorld = mul(float4(Position, 1), LocalToWorld).xyz;
 	const float3 PreviousWorld = mul(float4(PreviousPosition, 1), PreviousLocalToWorld).xyz;
@@ -178,16 +211,7 @@ uint GetSortKeySentinel()
 
 uint ComputeSortKey(float4 ClipPosition, float ViewZ)
 {
-	if (SortKeyBits >= 32u)
-	{
-		return SortKeyFrontToBack ? asuint(ViewZ) : ~asuint(ViewZ);
-	}
-
-	const uint MaxValue = GetSortKeySentinel() - 1u;
-	const float DeviceZ = saturate(ClipPosition.z / ClipPosition.w);
-	const float Dist01 = 1.0f - DeviceZ;
-	const uint QuantizedValue = min((uint) (Dist01 * (float) MaxValue + 0.5f), MaxValue);
-	return SortKeyFrontToBack ? QuantizedValue : (MaxValue - QuantizedValue);
+	return ComputeVGSSplatSortKey(ClipPosition, ViewZ, SortKeyBits, SortKeyFrontToBack);
 }
 
 // Cluster dispatch
@@ -218,21 +242,28 @@ FVGSSplatData UnpackFloatBufferData(int BufferIndex)
 	return SplatData;
 }
 
-FVGSSplatData UnpackQuantizedBufferData(int BufferIndex)
+FVGSSplatData UnpackQuantizedBufferData(int BufferIndex, float3 SplatPositionScale, float3 SplatPositionBias)
 {
 	FVGSSplatData SplatData;
 
 	const uint ReadOffset = BufferIndex * BufferStride;
 	const uint4 QuantizedData = VGSSplatBuffer.Load4(ReadOffset);
 	const uint QuantizedColor = VGSSplatBuffer.Load(ReadOffset + FVGSSplatShared::EQuantized_ColorOpacityOffset);
-	SplatData.Position = FVGSSplatShared::Unpack_21_21_21(QuantizedData.xy, PositionScale, PositionBias);
+	SplatData.Position = FVGSSplatShared::Unpack_21_21_21(QuantizedData.xy, SplatPositionScale, SplatPositionBias);
 	SplatData.Scale = FVGSSplatShared::Unpack_11_11_10_Exp(QuantizedData.z, ScaleScale, ScaleBias);
 	SplatData.Rotation = FVGSSplatShared::UnpackQuat(QuantizedData.w);
 	SplatData.Opacity = FVGSSplatShared::Unpack_8_8_8_8(QuantizedColor, ColorScale, ColorBias).w;
+	// TODO: Investigate guaranteeing an exact zero-opacity encoding so writer finalization can suppress inactive splats
+	// without this validity check in shared shading. Keep the check until that encoding contract is enforced.
+	if ((QuantizedData.y & FVGSSplatShared::EQuantized_InvalidPositionMask) != 0u)
+	{
+		SplatData.Scale = 0.0f;
+		SplatData.Opacity = 0.0f;
+	}
 	return SplatData;
 }
 
-FVGSSplatData UnpackVGSSplatData(int BufferIndex)
+FVGSSplatData UnpackVGSSplatData(int BufferIndex, FVGSSplatCluster Cluster)
 {
 	FVGSSplatData SplatData;
 	if (BufferFormat == 0)
@@ -241,7 +272,8 @@ FVGSSplatData UnpackVGSSplatData(int BufferIndex)
 	}
 	else
 	{
-		SplatData = UnpackQuantizedBufferData(BufferIndex);
+		const float3 SplatPositionScale = FVGSSplatShared::GetQuantizedPositionScale(Cluster.BoundsMin, Cluster.BoundsMax);
+		SplatData = UnpackQuantizedBufferData(BufferIndex, SplatPositionScale, Cluster.BoundsMin);
 	}
 	return SplatData;
 }
@@ -303,6 +335,15 @@ bool ProjectVGSSplat(
 	}
 
 	return false;
+}
+
+bool IntersectsTile(FShadedVGSSplatData ShadedSplatData)
+{
+	const FPackedShadedVGSSplatData Packed = PackShadedVGSSplat(ShadedSplatData);
+	const float2 Center = (VGSSplatUnpackHalf2(Packed.NDC) * float2(0.5f, -0.5f) + 0.5f) * PrimaryView.ViewSizeAndInvSize.xy + PrimaryView.ViewRectMin.xy;
+	const float2 Extent = GAUSSIAN_SPLAT_RADIUS * (abs(VGSSplatUnpackHalf2(Packed.Axes.x)) + abs(VGSSplatUnpackHalf2(Packed.Axes.y))) + 1.0f;
+	const uint Key = ComputeSortKey(ShadedSplatData.Position, Packed.ViewZ);
+	return all(Center + Extent >= TilePixelRect.xy) && all(Center - Extent < TilePixelRect.zw) && (Key >= TileSortKeys.x) && (Key <= TileSortKeys.y);
 }
 
 float3 CalculateColor(uint Index, float3 Direction)
@@ -407,7 +448,11 @@ float3 CalculateColor(uint Index, float3 Direction)
 	// result is made linear in VGSSplatInverseToneCurvePostBlend.usf. Blending in linear
 	// light makes faint splats show far more than they were trained to (a 20 % splat over
 	// black gives 48 % of its colour instead of 20 %): coloured haze around hair and edges.
-	if (BlendInSRGB != 0u)
+	if (TileColorMode != 0u)
+	{
+		Color = VGSTileColor(Color + 0.5f);
+	}
+	else if (BlendInSRGB != 0u)
 	{
 		Color = saturate(Color + 0.5f);
 	}
@@ -431,36 +476,27 @@ void MainCS(
 	uint GroupThreadIndex : SV_GroupIndex
 )
 {
-	// Clustering
-	uint LocalClusterCount = 1;
-	FVGSSplatCluster Cluster = (FVGSSplatCluster) 0;
-	if (GAUSSIAN_SPLAT_CLUSTERING)
+	const uint ClusterIndex = GetUnWrappedDispatchGroupId(GroupId);
+	if (ClusterIndex >= ClusterCountBuffer[0])
 	{
-		const uint ClusterIndex = GetUnWrappedDispatchGroupId(GroupId);
-		if (ClusterIndex >= ClusterCountBuffer[0])
-		{
-			return;
-		}
-
-		Cluster = ClusterBuffer[ClusterIndexBuffer[ClusterIndex]];
-		LocalClusterCount = DivideAndRoundUp(Cluster.SplatCount, (uint) THREADGROUP_SIZE_1D);
+		return;
 	}
 
-	for (uint LocalClusterIndex = 0; LocalClusterIndex < LocalClusterCount; ++LocalClusterIndex)
+	const uint SelectedClusterIndex = ClusterIndexBuffer[ClusterIndex];
+	if (SelectedClusterIndex == ~0u)
 	{
-		uint SplatDataIndex = 0;
-		bool bInBounds = false;
-		if (GAUSSIAN_SPLAT_CLUSTERING)
-		{
-			const uint LocalSplatIndex = LocalClusterIndex * THREADGROUP_SIZE_1D + GroupThreadIndex;
-			SplatDataIndex = Cluster.SplatOffset + LocalSplatIndex;
-			bInBounds = LocalSplatIndex < Cluster.SplatCount;
-		}
-		else
-		{
-			SplatDataIndex = GetUnWrappedDispatchThreadId(GroupId, GroupThreadIndex, THREADGROUP_SIZE_1D);
-			bInBounds = SplatDataIndex < (uint) NumSplats;
-		}
+		return;
+	}
+
+	const FVGSSplatCluster Cluster = ClusterBuffer[SelectedClusterIndex];
+	const uint NumSplatBatches = DivideAndRoundUp(Cluster.SplatCount, (uint) THREADGROUP_SIZE_1D);
+
+	for (uint SplatBatchIndex = 0; SplatBatchIndex < NumSplatBatches; ++SplatBatchIndex)
+	{
+		const uint LocalSplatIndex = SplatBatchIndex * THREADGROUP_SIZE_1D + GroupThreadIndex;
+		const uint SplatDataIndex = Cluster.SplatOffset + LocalSplatIndex;
+		const uint OutputSplatIndex = SplatDataIndex - SplatIndexOffset;
+		const bool bInBounds = LocalSplatIndex < Cluster.SplatCount && SplatDataIndex >= SplatIndexOffset && OutputSplatIndex < (uint) NumSplats;
 
 		ResolvedView = ResolveView();
 
@@ -476,10 +512,14 @@ void MainCS(
 		float2 ShadedMotion = 0;
 		if (bInBounds)
 		{
-			FVGSSplatData SplatData = UnpackVGSSplatData(SplatDataIndex);
+			FVGSSplatData SplatData = UnpackVGSSplatData(SplatDataIndex, Cluster);
 			const FVGSSplatData LocalSplatData = SplatData; // VGS CHANGE: for the normal, in the capture's axes
 			float Opacity = saturate(SplatData.Opacity * OpacityScale);
 			bVisible = Opacity >= OpacityThreshold;
+			if (BufferFormat == 0)
+			{
+				bVisible &= any(SplatData.Scale != 0.0f);
+			}
 			if (bVisible)
 			{
 				SplatData.Scale *= PointScaleFactor;
@@ -489,6 +529,11 @@ void MainCS(
 				bVisible = ProjectVGSSplat(SplatData, ShadedSplatData.Position, ShadedSplatData.Axes.xy, ShadedSplatData.Axes.zw, OpacityCompensation);
 				Opacity *= OpacityCompensation; // VGS CHANGE
 				bVisible = bVisible && Opacity >= OpacityThreshold;
+				if (bVisible && EnableTile != 0u)
+				{
+					bVisible = IntersectsTile(ShadedSplatData);
+				}
+
 				if (bVisible)
 				{
 					float3 WorldCameraDir = GetCameraVectorFromWorldPosition(SplatData.Position);
@@ -497,7 +542,7 @@ void MainCS(
 					if (Lit != 0u)
 					{
 						ShadedNormal = VGSShadedNormal(SplatDataIndex, LocalSplatData); // VGS CHANGE
-						ShadedMotion = VGSSplatObjectMotion(SplatDataIndex, LocalSplatData.Position);
+						ShadedMotion = VGSSplatObjectMotion(SplatDataIndex, LocalSplatData.Position, Cluster);
 					}
 				}
 			}
@@ -552,19 +597,19 @@ void MainCS(
 		else if (bInBounds)
 		{
 			const FPackedShadedVGSSplatData PackedShadedSplatData = PackShadedVGSSplat(ShadedSplatData);
-			RWShadedVGSSplatBuffer[SplatDataIndex] = PackedShadedSplatData;
+			RWShadedVGSSplatBuffer[OutputSplatIndex] = PackedShadedSplatData;
 			if (Lit != 0u)
 			{
-				RWShadedNormalBuffer[SplatDataIndex] = ShadedNormal; // VGS CHANGE
-				RWShadedMotionBuffer[SplatDataIndex] = ShadedMotion;
+				RWShadedNormalBuffer[OutputSplatIndex] = ShadedNormal; // VGS CHANGE
+				RWShadedMotionBuffer[OutputSplatIndex] = ShadedMotion;
 			}
 			if (GAUSSIAN_SPLAT_WRITE_SORT_KEYS)
 			{
 				// Mark culled splats with sentinel value
-				RWSortKeys[SplatDataIndex] = (!bVisible || PackedShadedSplatData.ViewZ <= 0.0f)
+				RWSortKeys[OutputSplatIndex] = (!bVisible || PackedShadedSplatData.ViewZ <= 0.0f)
 					? GetSortKeySentinel()
 					: ComputeSortKey(ShadedSplatData.Position, PackedShadedSplatData.ViewZ);
-				RWSortValues[SplatDataIndex] = SplatDataIndex;
+				RWSortValues[OutputSplatIndex] = OutputSplatIndex;
 			}
 		}
 	}

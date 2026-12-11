@@ -24,6 +24,7 @@
 #include <fstream>
 #include <mutex>
 #include <functional>
+#include <map>
 #include <thread>
 
 namespace vgsdec {
@@ -217,7 +218,69 @@ struct Capture::State {
     ChunkData data;
     // Empty for a capture without motion; otherwise one per sample of the chunk.
     std::vector<vgs::Motion> motion;
+    // Empty for a chunk written without clusters.
+    std::vector<Cluster> clusters;
+    std::vector<uint32_t> clusterRecords;
   };
+
+  /**
+   * The chunk's clusters, from its ClusterBoxes and ClusterIds pages. Anything that does
+   * not account for every record exactly is ignored rather than trusted: the attributes
+   * are optional and playing does not depend on them.
+   */
+  static void readClusters(const vgs::DecodedChunk &chunk, Cached &entry) {
+    std::map<std::pair<uint32_t, uint32_t>, std::vector<uint8_t>> bytes;
+    for (const auto &page : chunk.pages) {
+      const uint32_t id = page.descriptor.attribute;
+      if (id != vgs::ClusterBoxes && id != vgs::ClusterIds)
+        continue;
+      auto &b = bytes[{id, page.descriptor.group}];
+      const uint64_t row = id == vgs::ClusterBoxes ? 4 : 2;
+      if (page.descriptor.firstRow * row != b.size())
+        return;
+      b.insert(b.end(), page.bytes.begin(), page.bytes.end());
+    }
+    const auto table = bytes.find({vgs::ClusterBoxes, 0u});
+    if (table == bytes.end() || table->second.size() % (vgs::ClusterWords * 4))
+      return;
+    std::vector<Cluster> clusters(table->second.size() / (vgs::ClusterWords * 4));
+    uint64_t total = 0;
+    for (size_t k = 0; k < clusters.size(); ++k) {
+      const uint8_t *row = table->second.data() + k * vgs::ClusterWords * 4;
+      uint32_t n;
+      std::memcpy(&n, row, 4);
+      clusters[k].first = total;
+      clusters[k].count = n;
+      std::memcpy(clusters[k].bounds, row + 4, sizeof clusters[k].bounds);
+      total += n;
+    }
+    uint64_t records = 0;
+    for (const auto &g : chunk.groups)
+      if (g.type == 1)
+        records += g.splats;
+    if (total != records || records > UINT32_MAX)
+      return;
+    std::vector<uint32_t> list(static_cast<size_t>(records));
+    std::vector<uint64_t> next(clusters.size());
+    for (size_t k = 0; k < clusters.size(); ++k)
+      next[k] = clusters[k].first;
+    uint64_t record = 0;
+    for (size_t g = 0; g < chunk.groups.size(); ++g) {
+      if (chunk.groups[g].type != 1 || !chunk.groups[g].splats)
+        continue;
+      const auto ids = bytes.find({vgs::ClusterIds, uint32_t(g)});
+      if (ids == bytes.end() || ids->second.size() != chunk.groups[g].splats * 2)
+        return;
+      for (uint64_t i = 0; i < chunk.groups[g].splats; ++i, ++record) {
+        const uint32_t id = uint32_t(ids->second[size_t(i * 2)]) | uint32_t(ids->second[size_t(i * 2 + 1)]) << 8;
+        if (id >= clusters.size() || next[id] >= clusters[id].first + clusters[id].count)
+          return;
+        list[size_t(next[id]++)] = uint32_t(record);
+      }
+    }
+    entry.clusters = std::move(clusters);
+    entry.clusterRecords = std::move(list);
+  }
   std::vector<Cached> cache;
   CachePolicy policy = defaultCachePolicy();
   Output output = Output::Floats;
@@ -323,6 +386,10 @@ struct Capture::State {
     entry.data.buffers = entry.buffers.empty() ? nullptr : entry.buffers.data();
     entry.data.bufferCount = entry.buffers.size();
     entry.data.totalBytes = total;
+    entry.data.clusters = entry.clusters.empty() ? nullptr : entry.clusters.data();
+    entry.data.clusterCount = entry.clusters.size();
+    entry.data.clusterRecords = entry.clusterRecords.empty() ? nullptr : entry.clusterRecords.data();
+    entry.data.clusterRecordCount = entry.clusterRecords.size();
   }
 
   /**
@@ -441,6 +508,7 @@ struct Capture::State {
     entry.mask = mask;
     entry.bytes = held;
     entry.motion = motionSamples(chunk, chunks[index].intervals);
+    readClusters(chunk, entry);
     if (output == Output::Floats) {
       // Without the whole base layer the evaluator can only answer positionsAt; asking it
       // for more is refused inside it rather than read past the arrays it does not have.
@@ -554,6 +622,15 @@ struct Capture::State {
       view.activeCount = alive;
     }
     view.chunkIndex = chunkIndex;
+    view.clusters = nullptr;
+    view.clusterCount = 0;
+    view.clusterRecords = nullptr;
+    for (const auto &entry : cache)
+      if (entry.index == chunkIndex && !entry.clusters.empty()) {
+        view.clusters = entry.clusters.data();
+        view.clusterCount = entry.clusters.size();
+        view.clusterRecords = entry.clusterRecords.data();
+      }
   }
 };
 

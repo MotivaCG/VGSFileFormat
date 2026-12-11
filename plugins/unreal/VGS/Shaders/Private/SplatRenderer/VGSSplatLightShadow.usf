@@ -1,13 +1,14 @@
 // VGS: optical depth in 64 light-space bins, followed by a prefix scan. The
 // resulting transmittance is sampled at the receiver depth by a UE Light Function.
 #include "/Engine/Private/Common.ush"
+#include "VGSSplatClusterBoxes.ush"
 
 #if VGS_DEEP_SHADOW_MAP
 ByteAddressBuffer Splats;
 float4x4 LocalToLight;
-float3 PositionScale;
+Buffer<uint4> ClusterBoxes;
+uint NumClusters;
 uint NumSplats;
-float3 PositionBias;
 uint Stride;
 float3 ScaleScale;
 uint BufferFormat;
@@ -58,7 +59,7 @@ void VGSLightLoadSplat(uint Splat, out float3 Position, out float3 Scale, out fl
 		const uint Mask11 = (1u << 11) - 1u;
 		const uint Mask10 = (1u << 10) - 1u;
 		const float3 P = float3(float((Packed.y >> 10) & Mask21), float(((Packed.x >> 21) | (Packed.y << 11)) & Mask21), float(Packed.x & Mask21));
-		Position = P * PositionScale + PositionBias;
+		Position = VGSQuantizedPosition(ClusterBoxes, NumClusters, Splat, P);
 		const float3 S = float3(float(Packed.z >> 21), float((Packed.z >> 10) & Mask11), float(Packed.z & Mask10));
 		Scale = exp(S * ScaleScale + ScaleBias);
 		Rotation.x = float(Packed.w >> 21) * (2.0f / 2047.0f) - 1.0f;

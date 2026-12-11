@@ -11,8 +11,10 @@
 
 #include "mgscodec.h"
 #include "vgscodec.h"
+#include <algorithm>
 #include <cstring>
 #include <string>
+#include <vector>
 
 namespace vgs {
 namespace detail {
@@ -244,6 +246,63 @@ inline Metadata readMetadata(R &r) {
 inline uint64_t tablesSize(size_t policies, size_t layers, size_t extras, size_t chunks) {
   return FixedHeaderSize + uint64_t(policies) * 24 + uint64_t(layers) * 16 +
          uint64_t(extras) * 40 + uint64_t(chunks) * 80;
+}
+// Orders items into clusters of neighbours: while more than maxRecords are left, splits
+// them at the median of the longest side of their box, the lower half first; each
+// cluster is then put along a Morton curve. q holds three integer coordinates below 2^21
+// per item, indexed by the values in items; ties go to the lower index, so the result
+// does not depend on the sort's implementation. Appends the cluster sizes, which lie
+// between half of maxRecords and maxRecords except for runs shorter than that.
+inline uint64_t clusterMorton(const uint32_t *q) {
+  uint64_t code = 0;
+  for (int bit = 20; bit >= 0; --bit)
+    for (int k = 0; k < 3; ++k)
+      code = code << 1 | ((q[k] >> bit) & 1);
+  return code;
+}
+inline void clusterOrder(const uint32_t *q, uint32_t *items, size_t count, uint32_t maxRecords,
+                         std::vector<uint32_t> &sizes) {
+  if (!count)
+    return;
+  if (count <= maxRecords) {
+    std::vector<std::pair<uint64_t, uint32_t>> keyed(count);
+    for (size_t i = 0; i < count; ++i)
+      keyed[i] = {clusterMorton(q + size_t(items[i]) * 3), items[i]};
+    std::sort(keyed.begin(), keyed.end());
+    for (size_t i = 0; i < count; ++i)
+      items[i] = keyed[i].second;
+    sizes.push_back(uint32_t(count));
+    return;
+  }
+  uint32_t lo[3] = {UINT32_MAX, UINT32_MAX, UINT32_MAX}, hi[3] = {0, 0, 0};
+  for (size_t i = 0; i < count; ++i)
+    for (int k = 0; k < 3; ++k) {
+      lo[k] = std::min(lo[k], q[size_t(items[i]) * 3 + size_t(k)]);
+      hi[k] = std::max(hi[k], q[size_t(items[i]) * 3 + size_t(k)]);
+    }
+  int axis = 0;
+  for (int k = 1; k < 3; ++k)
+    if (hi[k] - lo[k] > hi[axis] - lo[axis])
+      axis = k;
+  const size_t half = count / 2;
+  std::nth_element(items, items + half, items + count, [&](uint32_t a, uint32_t b) {
+    const uint32_t va = q[size_t(a) * 3 + size_t(axis)], vb = q[size_t(b) * 3 + size_t(axis)];
+    return va != vb ? va < vb : a < b;
+  });
+  clusterOrder(q, items, half, maxRecords, sizes);
+  clusterOrder(q, items + half, count - half, maxRecords, sizes);
+}
+// The record counts of a ClusterBoxes array: the first of every ClusterWords words.
+inline std::vector<uint32_t> clusterSizes(const uint8_t *bytes, uint64_t size) {
+  std::vector<uint32_t> sizes;
+  if (size % (ClusterWords * 4))
+    throw Error("invalid VGS clusters");
+  for (uint64_t at = 0; at < size; at += ClusterWords * 4) {
+    uint32_t n;
+    std::memcpy(&n, bytes + at, 4);
+    sizes.push_back(n);
+  }
+  return sizes;
 }
 } // namespace detail
 } // namespace vgs

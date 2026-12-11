@@ -491,8 +491,13 @@ From Epic's renderer, which the copy keeps (`VGSSplatRenderPipeline.cpp`,
 - Velocity is written as zero (camera motion only), so a moving performer can ghost under
   TSR or motion blur. Depth writes are off unless `r.VGSSplat.Depth` is set (the copy has its
   own `r.VGSSplat.*` console variables; Epic's `r.GaussianSplat.*` no longer affect captures).
-- Objects are sorted against each other by the centre of their bounds; two captures that
-  interpenetrate will show order errors where they overlap.
+- Several captures, and static characters, in one view are sorted together, splat by splat,
+  in screen tiles (`r.VGSSplat.TileRendering` 2, the default: whenever a view draws more than
+  one; 1 always, 0 never, which goes back to sorting whole objects by the centre of their
+  bounds, with order errors where two interpenetrate). The VGS and PGS plugins share one
+  renderer for this: in a view where both draw, VGS's draws everything and its
+  `r.VGSSplat.*` settings apply. Unlit captures only: Shaded ones go into the GBuffer and are
+  depth-tested against each other there.
 - The renderer's headers are in `Internal/`, so the modules that use them set
   `bTreatAsEngineModule`. Epic's plugin is experimental in 5.9 and may change between engine
   versions, and the copy with it (EPIC_RENDERER_COPY.md).
@@ -516,8 +521,11 @@ From this plugin, for later phases:
 - Win64 only (vgsbridge is built for it).
 - On the CPU, packing runs on the game thread; moving it to a task would take it off the
   frame. On the GPU there is nothing to pack.
-- On the GPU every record of the chunk is sorted and culled by the renderer, the dead ones
-  too (with no size); a compaction pass would save the renderer those.
+- On the GPU every record of the chunk goes to the renderer, the dead ones too (with no
+  size). The renderer culls by cluster: a capture saved since 2026-12-10 carries its
+  clusters (FORMAT.md, *Clusters*) and each one's box is measured on the GPU every frame
+  around its live splats; older captures and CPU playback get runs of 256 records, boxes
+  as large as those records are spread. Re-export a capture to get its clusters.
 - The plugin's own licence is still to be written (the decoder's is included beside the
   DLL). `VGSPacked.usf` ships as source, as Unreal compiles shaders from source, so how a
   packed chunk is read is readable in every install, as it is in the web viewer.

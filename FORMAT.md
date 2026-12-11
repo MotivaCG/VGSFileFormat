@@ -598,6 +598,29 @@ coder takes for a handful of bits per splat. `vgs::encodeNormal` and `vgs::decod
 `core/include/vgs/vgscodec.h` are the reference. A reader that does not know the attribute
 skips it and lights the capture as before, by the shortest axis.
 
+### Clusters
+
+Attributes 26, `cluster_boxes`, and 82, `cluster_ids`, optional and always together, in every
+encoding: the chunk's records split into clusters of neighbours, each with the box its live
+positions stay inside over the whole chunk. A renderer culls, bins and depth-sorts a few hundred
+boxes instead of every splat, and the boxes of several captures, static or not, sort against
+each other. A record is a splat in encodings 0 and 2 and a track in encoding 3; records are
+numbered across the chunk's splat groups in stored order.
+
+- `cluster_boxes`, layer 0, group 0 (shared), descriptor kind 2, width 4, fields `16 16`:
+  seven u32 rows per cluster, its record count, then the f32 bits of `minX minY minZ maxX maxY
+  maxZ`. The counts add up to the chunk's records. A cluster with nothing alive in the chunk
+  has its minimum above its maximum (`FLT_MAX`, `-FLT_MAX`). At most 65,536 clusters.
+- `cluster_ids`, layer 0, one per splat group, descriptor kind 1, family 3, two channels: every
+  record's cluster, low byte then high byte. Each cluster gets exactly its count of records.
+
+The boxes hold positions only: a renderer adds each splat's own reach. The encoder splits the
+records at the median of the longest side of their box, positions taken where each first
+shows, until no more than `clusterRecords` (256 by default, 16 to 1024) are left, and stores
+each cluster's records along a Morton curve inside the rank runs. The boxes are measured by
+decoding the chunk written, like the chunk's own bounds. A reader that finds counts or ids that
+do not account for every record exactly ignores both attributes; nothing else depends on them.
+
 ### Motion samples
 
 A capture can move as a whole - a performer walking across a set, say - without that

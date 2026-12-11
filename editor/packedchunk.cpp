@@ -91,7 +91,8 @@ void need(const Bytes &bytes, uint64_t size) { if (bytes.size() < size) throw st
 uint64_t PackedChunk::bytes() const {
     uint64_t total = 0;
     for (const auto *v : {&splatA,&splatB,&splatC,&shStatic,&shTemporal,&positionTerms,&rotationTerms,&positionSamples,&rotationSamples,&normals}) total += v->size()*4;
-    return total + (books.size() + luts.size() + trackWords.size() + trackCoefs.size())*4 + lifetimes.size();
+    return total + (books.size() + luts.size() + trackWords.size() + trackCoefs.size() +
+                    clusterRanges.size() + clusterBounds.size() + clusterRecords.size())*4 + lifetimes.size();
 }
 
 PackedInstant packedInstant(const PackedChunk &chunk, uint32_t sampleA, float alpha) {
@@ -223,7 +224,22 @@ std::shared_ptr<PackedChunk> packTracks(const vgsdec::ChunkData &data, const std
 }
 }
 
+static std::shared_ptr<PackedChunk> packArrays(const vgsdec::ChunkData &data, unsigned shDegree);
 std::shared_ptr<PackedChunk> packChunk(const vgsdec::ChunkData &data, unsigned shDegree) {
+    auto out = packArrays(data, shDegree);
+    if (data.clusters && data.clusterRecords && data.clusterRecordCount == out->splats) {
+        out->clusterRanges.resize(data.clusterCount*2);
+        out->clusterBounds.resize(data.clusterCount*6);
+        for (size_t k = 0; k < data.clusterCount; ++k) {
+            out->clusterRanges[k*2] = uint32_t(data.clusters[k].first);
+            out->clusterRanges[k*2 + 1] = uint32_t(data.clusters[k].count);
+            std::copy_n(data.clusters[k].bounds, 6, &out->clusterBounds[k*6]);
+        }
+        out->clusterRecords.assign(data.clusterRecords, data.clusterRecords + data.clusterRecordCount);
+    }
+    return out;
+}
+static std::shared_ptr<PackedChunk> packArrays(const vgsdec::ChunkData &data, unsigned shDegree) {
     if (data.groupCount < 2) throw std::runtime_error("packed chunk: no splat groups");
     if (data.groupCount - 1 > size_t(PackedChunk::MaxGroups)) throw std::runtime_error("packed chunk: too many groups");
     std::vector<Group> groups(data.groupCount);

@@ -85,7 +85,7 @@ extern "C" {
  * so that an outdated integration refuses to load a newer library rather than misread its
  * structs. Compare with vgsb_api_version().
  */
-#define VGSB_API_VERSION 6
+#define VGSB_API_VERSION 7
 
 /** Opaque player handle. */
 typedef struct vgsb_player vgsb_player;
@@ -420,6 +420,18 @@ typedef struct vgsb_packed_chunk {
   const uint32_t *tracks;           ///< 16 words per track.
   const float *track_coefs;         ///< Spline coefficients.
   uint64_t track_words, track_coef_floats; ///< Sizes of `tracks` and `track_coefs`.
+  /**
+   * Since interface version 7. The chunk's clusters (FORMAT.md, Clusters): neighbouring
+   * splats, each cluster with the box their live positions stay in over the chunk, for
+   * culling, binning and sorting boxes instead of splats. `cluster_records` lists every
+   * splat once, cluster by cluster: a host that evaluates splat cluster_records[i] into
+   * slot i of its own buffer has every cluster in one contiguous range there. 0 and NULL
+   * for a capture written without clusters.
+   */
+  uint64_t clusters;
+  const uint32_t *cluster_ranges;  ///< 2 words per cluster: first entry in `cluster_records`, count.
+  const float *cluster_bounds;     ///< 6 floats per cluster: minXYZ then maxXYZ; min above max when empty.
+  const uint32_t *cluster_records; ///< `splats` words when there are clusters.
 } vgsb_packed_chunk;
 
 /** One packed instant. */

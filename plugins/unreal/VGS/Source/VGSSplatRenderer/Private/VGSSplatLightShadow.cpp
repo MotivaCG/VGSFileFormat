@@ -76,9 +76,9 @@ BEGIN_SHADER_PARAMETER_STRUCT(FVGSDeepShadowMapParameters, )
 	SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<uint>, NearestDepth)
 	SHADER_PARAMETER_RDG_BUFFER_SRV(ByteAddressBuffer, Splats)
 	SHADER_PARAMETER(FMatrix44f, LocalToLight)
-	SHADER_PARAMETER(FVector3f, PositionScale)
+	SHADER_PARAMETER_RDG_BUFFER_SRV(Buffer<uint4>, ClusterBoxes) // quantized records' clusters, VGSSplatClusterBoxes.ush
+	SHADER_PARAMETER(uint32, NumClusters)
 	SHADER_PARAMETER(uint32, NumSplats)
-	SHADER_PARAMETER(FVector3f, PositionBias)
 	SHADER_PARAMETER(uint32, Stride)
 	SHADER_PARAMETER(FVector3f, ScaleScale)
 	SHADER_PARAMETER(uint32, BufferFormat)
@@ -173,7 +173,12 @@ void VGSSplat::RenderDeepShadow(FRDGBuilder& GraphBuilder, const FDeepShadowFram
 		P->NearestDepth = GraphBuilder.CreateUAV(NearestDepth);
 		P->Splats = GraphBuilder.CreateSRV(GraphBuilder.RegisterExternalBuffer(Proxy->GpuBuffer));
 		P->LocalToLight = FMatrix44f(FMatrix(Proxy->LocalToWorld) * WorldToLight);
-		P->PositionScale = Proxy->PositionScale; P->PositionBias = Proxy->PositionBias;
+		const bool bClusterBoxes = Proxy->BufferFormat != 0 && Proxy->ClusterBoxBuffer.IsValid();
+		FRDGBufferRef ClusterBoxes = bClusterBoxes ? GraphBuilder.RegisterExternalBuffer(Proxy->ClusterBoxBuffer)
+			: GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateBufferDesc(16, 1), TEXT("VGSSplat.ClusterBoxes.Dummy"));
+		if (!bClusterBoxes) AddClearUAVPass(GraphBuilder, GraphBuilder.CreateUAV(ClusterBoxes, PF_R32G32B32A32_UINT), 0u);
+		P->ClusterBoxes = GraphBuilder.CreateSRV(ClusterBoxes, PF_R32G32B32A32_UINT);
+		P->NumClusters = bClusterBoxes ? Proxy->NumClusters : 0u;
 		P->ScaleScale = Proxy->ScaleScale; P->ScaleBias = Proxy->ScaleBias;
 		P->NumSplats = Proxy->NumSplats; P->Stride = Proxy->GpuDataStride; P->BufferFormat = Proxy->BufferFormat;
 		P->PointScale = Proxy->PointScaleFactor; P->OpacityScale = Proxy->OpacityScale;

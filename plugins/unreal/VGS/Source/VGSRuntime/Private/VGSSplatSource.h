@@ -20,6 +20,8 @@ struct FVGSPackedFrame
 	int32 SHDegree = 0;
 	bool bQuantized = false;
 	vgsunreal::Quantization Quantization = {};
+	/** Runs of the records with their boxes, which the renderer needs (VGSSplatLayout.h). */
+	std::vector<vgsunreal::ClusterRecord> Clusters;
 	double Seconds = 0.0;
 };
 
@@ -113,6 +115,7 @@ private:
 	void Evaluate_RenderThread(FRDGBuilder& GraphBuilder, const FVGSGpuFrameRef& Frame);
 	void UploadChunk_RenderThread(FRDGBuilder& GraphBuilder, const FVGSPackedChunkRef& Chunk);
 	void SetLayout(uint32 NumSplats, int32 SHDegree, uint32 Stride, bool bQuantized, const vgsunreal::Quantization* Quantization);
+	void UploadChunkClusters_RenderThread(FRDGBuilder& GraphBuilder, const FVGSPackedChunkRef& Chunk);
 
 	FVGSSplatRenderProxy Proxy;
 	FVGSRenderState State;
@@ -129,6 +132,14 @@ private:
 			RotationTerms, PositionSamples, RotationSamples, Books, Luts, Normals;
 		/** A lossy capture's chunk (encoding 3): tracks and their coefficients instead. */
 		TRefCountPtr<FRDGPooledBuffer> Tracks, TrackCoefs;
+		/**
+		 * The chunk's clusters (vgsb_packed_chunk::cluster_records, cluster_ranges): the record
+		 * each slot of SplatBuffer holds, and each cluster's slots. A capture written without
+		 * clusters gets runs of RecordsPerCluster records in their stored order instead.
+		 */
+		TRefCountPtr<FRDGPooledBuffer> ClusterRecords, ClusterRanges;
+		uint32 NumClusters = 0;
+		bool bClusterRecords = false;
 		bool bLossy = false;
 		bool bHasNormals = false;
 	};
@@ -142,6 +153,11 @@ private:
 	uint32 UploadedSplats = 0;
 	/** Each record's normal, beside SplatBuffer; null when the capture carries none. */
 	TRefCountPtr<FRDGPooledBuffer> NormalBuffer;
+	/** The instant's clusters, as the renderer reads them, and their boxes for the shadow passes. */
+	TRefCountPtr<FRDGPooledBuffer> ClusterBuffer;
+	TRefCountPtr<FRDGPooledBuffer> ClusterBoxBuffer;
+	TRefCountPtr<FRDGPooledBuffer> ShadowDummyBoxes; // for the shadow passes when there are no boxes
+	uint32 NumClusters = 0;
 
 	/** Draws the instant into shadow depth maps; made on the first Prepare. */
 	TUniquePtr<FVGSSplatShadowVertexFactory> ShadowVertexFactory;

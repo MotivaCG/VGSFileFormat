@@ -428,6 +428,10 @@ ChunkHolder *makeHolder(std::shared_ptr<const PackedChunk> data) {
   h->track_words = c.trackWords.size();
   h->track_coefs = c.trackCoefs.empty() ? nullptr : c.trackCoefs.data();
   h->track_coef_floats = c.trackCoefs.size();
+  h->clusters = c.clusterRanges.size() / 2;
+  h->cluster_ranges = h->clusters ? c.clusterRanges.data() : nullptr;
+  h->cluster_bounds = h->clusters ? c.clusterBounds.data() : nullptr;
+  h->cluster_records = h->clusters ? c.clusterRecords.data() : nullptr;
   h->bytes = c.bytes();
   h->data = std::move(data);
   return h;

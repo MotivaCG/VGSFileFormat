@@ -1,6 +1,7 @@
-// VGS: a copy of Epic's GaussianSplat renderer (UE 5.9.0, CL 60351404), renamed by plugins/unreal/tools/copy_epic_splat_renderer.py.
+// VGS: a copy of Epic's GaussianSplat renderer (UE 5.9.0, CL 61469031), renamed by plugins/unreal/tools/copy_epic_splat_renderer.py.
 // What VGS changed is marked "VGS CHANGE"; see plugins/unreal/EPIC_RENDERER_COPY.md.
 // Copyright Epic Games, Inc. All Rights Reserved.
+// Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "VGSSplatViewExtension.h"
 #include "RendererInterface.h"
@@ -28,6 +29,7 @@
 #include "Substrate/Substrate.h" // VGS CHANGE: its material buffer, for the lit pass
 #include "VGSSplatLightShadow.h" // VGS CHANGE
 #include "VGSSplatShadowVertexFactory.h" // VGS CHANGE: VGSSplat::GetShadowMethod
+#include "SplatRendererShare.h" // VGS CHANGE: one sort with the other plugin's renderer
 #if WITH_DEV_AUTOMATION_TESTS
 #include "RHIGPUReadback.h"
 #endif
@@ -46,6 +48,52 @@ namespace VGSSplat
 	static bool IsEnabled()
 	{
 		return CVarVGSSplatEnable.GetValueOnAnyThread() != 0;
+	}
+
+	// VGS CHANGE: each scene's extension, for the other plugin's renderer (SplatRendererShare.h).
+	// Render thread only; filled as view families are drawn.
+	static TMap<const FSceneInterface*, TWeakPtr<FVGSSplatViewExtension>> ExtensionsByScene;
+
+	class FRendererShare final : public ISplatRendererShare
+	{
+	public:
+		virtual const TCHAR* GetRendererName() const override { return VGSSPLAT_PLUGIN_NAME; }
+		virtual uint32 GetAbi() const override { return SPLAT_RENDERER_SHARE_ABI; }
+		virtual uint32 GetProxySize() const override { return sizeof(FVGSSplatRenderProxy); }
+		virtual bool DrawsFor(const FSceneView& View) const override
+		{
+			return IsEnabled() && View.Family && FVGSSplatViewExtension::FindForScene_RenderThread(View.Family->Scene).IsValid();
+		}
+		virtual void CollectForLeader(FRDGBuilder& GraphBuilder, const FSceneView& View, TArray<TPair<const void*, FRHITexture*>>& OutItems) override
+		{
+			if (TSharedPtr<FVGSSplatViewExtension> Extension = View.Family ? FVGSSplatViewExtension::FindForScene_RenderThread(View.Family->Scene) : nullptr)
+			{
+				Extension->CollectForLeader(GraphBuilder, View, OutItems);
+			}
+		}
+	};
+
+	ISplatRendererShare& GetRendererShare()
+	{
+		static FRendererShare Share;
+		return Share;
+	}
+}
+
+TSharedPtr<FVGSSplatViewExtension> FVGSSplatViewExtension::FindForScene_RenderThread(const FSceneInterface* Scene)
+{
+	check(IsInRenderingThread());
+	const TWeakPtr<FVGSSplatViewExtension>* Found = Scene ? VGSSplat::ExtensionsByScene.Find(Scene) : nullptr;
+	return Found ? Found->Pin() : nullptr;
+}
+
+void FVGSSplatViewExtension::CollectForLeader(FRDGBuilder& GraphBuilder, const FSceneView& View, TArray<TPair<const void*, FRHITexture*>>& OutItems)
+{
+	TArray<FVGSSplatRenderItem> Items;
+	GatherItems(GraphBuilder, View, false, Items);
+	for (const FVGSSplatRenderItem& Item : Items)
+	{
+		OutItems.Emplace(Item.Proxy, Item.InverseToneCurveLUTRHI);
 	}
 }
 
@@ -248,7 +296,7 @@ void FVGSSplatViewExtension::PostRenderBasePassDeferred_RenderThread(FRDGBuilder
 	if (Targets.CaptureReceiverMask) GraphBuilder.UseExternalAccessMode(Targets.CaptureReceiverMask, ERHIAccess::SRVMask);
 }
 
-void FVGSSplatViewExtension::Render(FRDGBuilder& GraphBuilder, const FSceneView& View, const FScreenPassRenderTarget& Output, FRDGTexture* SceneDepthTexture, FRDGTexture* SceneVelocityTexture, const VGSSplat::FLitTargets* LitTargets)
+void FVGSSplatViewExtension::GatherItems(FRDGBuilder& GraphBuilder, const FSceneView& View, bool bLit, TArray<FVGSSplatRenderItem>& RenderItems)
 {
 	FVGSSplatRendererModule& Module = FModuleManager::GetModuleChecked<FVGSSplatRendererModule>("VGSSplatRenderer");
 
@@ -257,8 +305,7 @@ void FVGSSplatViewExtension::Render(FRDGBuilder& GraphBuilder, const FSceneView&
 	ExternalProxySources_RenderThread.Broadcast(GraphBuilder, View, Proxies);
 
 	TSortedMap<VGSSplat::EInverseToneCurveLUTVariant, FRHITexture*> LUTRHI;
-	TArray<FVGSSplatRenderItem> RenderItems;
-	RenderItems.Reserve(Proxies.Num());
+	RenderItems.Reserve(RenderItems.Num() + Proxies.Num());
 	for (const FVGSSplatRenderProxy* RenderProxy : Proxies)
 	{
 		if (!RenderProxy->bVisible || !RenderProxy->GpuBuffer.IsValid())
@@ -269,7 +316,7 @@ void FVGSSplatViewExtension::Render(FRDGBuilder& GraphBuilder, const FSceneView&
 		// drawing is not supported it stays in the post-process pass, self-illuminated.
 		// Endpoint 1 takes the existing unlit path: no normals, lit raster or GBuffer lighting.
   const bool bDrawnLit = RenderProxy->bLit && RenderProxy->SelfIllumination < 1.0f && VGSSplat::SupportsLit(View);
-		if (bDrawnLit != (LitTargets != nullptr))
+		if (bDrawnLit != bLit)
 		{
 			continue;
 		}
@@ -290,6 +337,36 @@ void FVGSSplatViewExtension::Render(FRDGBuilder& GraphBuilder, const FSceneView&
 		}
 
 		RenderItems.Add({ RenderProxy, ProxyLUTRHI });
+	}
+}
+
+void FVGSSplatViewExtension::Render(FRDGBuilder& GraphBuilder, const FSceneView& View, const FScreenPassRenderTarget& Output, FRDGTexture* SceneDepthTexture, FRDGTexture* SceneVelocityTexture, const VGSSplat::FLitTargets* LitTargets)
+{
+	FVGSSplatRendererModule& Module = FModuleManager::GetModuleChecked<FVGSSplatRendererModule>("VGSSplatRenderer");
+	TArray<FVGSSplatRenderItem> RenderItems;
+	if (LitTargets == nullptr)
+	{
+		// VGS CHANGE: with the other plugin's renderer in the project, one of the two draws
+		// both plugins' splats in one sort (SplatRendererShare.h).
+		ISplatRendererShare& Share = VGSSplat::GetRendererShare();
+		if (ISplatRendererShare::FindLeader(Share, View) != &Share)
+		{
+			return;
+		}
+		GatherItems(GraphBuilder, View, false, RenderItems);
+		for (ISplatRendererShare* Other : ISplatRendererShare::FindOthers(Share, View))
+		{
+			TArray<TPair<const void*, FRHITexture*>> Foreign;
+			Other->CollectForLeader(GraphBuilder, View, Foreign);
+			for (const TPair<const void*, FRHITexture*>& Item : Foreign)
+			{
+				RenderItems.Add({ static_cast<const FVGSSplatRenderProxy*>(Item.Key), Item.Value });
+			}
+		}
+	}
+	else
+	{
+		GatherItems(GraphBuilder, View, true, RenderItems);
 	}
 
 	// Sort by bounding box centroid
@@ -367,6 +444,14 @@ void FVGSSplatViewExtension::AddExternalProxySource(FOnCollectVGSSplatProxies::F
 void FVGSSplatViewExtension::PreRenderViewFamily_RenderThread(FRDGBuilder& GraphBuilder, FSceneViewFamily& InViewFamily)
 {
 	MixFrames.Reset();
+	if (InViewFamily.Scene) // VGS CHANGE: this scene's extension, for the other plugin's renderer
+	{
+		for (auto It = VGSSplat::ExtensionsByScene.CreateIterator(); It; ++It)
+		{
+			if (!It.Value().IsValid()) It.RemoveCurrent();
+		}
+		VGSSplat::ExtensionsByScene.Add(InViewFamily.Scene, StaticCastWeakPtr<FVGSSplatViewExtension>(AsWeak()));
+	}
 	if (VGSSplat::IsEnabled() && InViewFamily.Scene)
 	{
 		PrepareSources_RenderThread.Broadcast(GraphBuilder);

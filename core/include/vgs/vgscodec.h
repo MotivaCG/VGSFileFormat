@@ -262,8 +262,25 @@ enum Attribute : uint32_t {
   TrackRotationCoefs,   ///< track_rotation_coefs
   TrackOpacityCoefs,    ///< track_opacity_coefs
   TrackColorCoefs,      ///< track_color_coefs
-  TrackShLabels         ///< track_sh_labels
+  TrackShLabels,        ///< track_sh_labels
+  /**
+   * cluster_ids. Optional, in either encoding, with ClusterBoxes: the cluster of every
+   * record of the group, two bytes (low, high). See ClusterBoxes.
+   */
+  ClusterIds = 82
 };
+/**
+ * cluster_boxes, attribute 26. Optional, in either encoding, shared (group 0), with
+ * ClusterIds in every splat group: the chunk's records split into clusters of
+ * neighbours, each with the box its live positions stay in over the chunk, so that a
+ * renderer can cull, bin and sort a few hundred boxes instead of every splat. Seven words
+ * per cluster: its record count, then the f32 bits of minXYZ and maxXYZ; the minimum is
+ * above the maximum for a cluster with nothing alive in the chunk. Clusters are numbered
+ * across the chunk's groups, so a cluster may take records from several. See FORMAT.md.
+ */
+constexpr uint32_t ClusterBoxes = 26;
+/** Words of one row of ClusterBoxes: record count, then the box's six f32. */
+constexpr uint32_t ClusterWords = 7;
 /**
  * Tells which encoding an attribute belongs to. Motion samples and normals belong to both.
  *
@@ -529,11 +546,18 @@ struct EncodeOptions {
   /** Split temporal SH into complete sample blocks near pageRows. */
   bool splitTemporalShPages = false;
   /**
-   * Stores each group's splats along a Morton curve within their rank runs, which the
-   * plain model then codes as small steps (about 2% smaller). Readers see the same splats
-   * in a different order.
+   * Stores each group's splats by cluster within their rank runs, each cluster's along a
+   * Morton curve, which the plain model then codes as small steps (about 2% smaller).
+   * Readers see the same splats in a different order. Clusters (ClusterBoxes,
+   * ClusterIds) are written either way.
    */
   bool spatialOrder = true;
+  /**
+   * Most records in one cluster, 16 to 1024: the chunk's records are split at the median
+   * of the longest side of their box, where each first shows, until no more than this are
+   * left, so clusters hold half of it to all of it.
+   */
+  uint32_t clusterRecords = 256;
   /**
    * Lossy; disabled at 0. Each splat keeps the lowest SH degree whose dropped bands differ
    * from the original by at most this amount (RMS of the dropped coefficients, worst
@@ -596,6 +620,8 @@ struct LossyOptions {
   double ownBoneTolerance = 0.01;
   /** Fitting threads: 0 uses the hardware thread count, up to 16. */
   uint32_t threads = 0;
+  /** Most tracks in one cluster (ClusterBoxes), as EncodeOptions::clusterRecords. */
+  uint32_t clusterRecords = 256;
 };
 /**
  * Refits one encoding-0 chunk, as decodeChunk() or a provider produces it, as encoding 3

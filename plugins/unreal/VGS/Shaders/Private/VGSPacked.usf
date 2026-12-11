@@ -57,6 +57,12 @@ float DensityExponent;
 uint SplatStride;
 RWByteAddressBuffer RWSplatBuffer;
 
+// Slot Slot of the output holds record ClusterRecords[Slot] when HasClusterRecords is 1 (the
+// chunk's clusters, vgsb_packed_chunk::cluster_records), so that each cluster's records are
+// one contiguous range of the renderer's buffer; else record Slot.
+StructuredBuffer<uint> ClusterRecords;
+uint HasClusterRecords;
+
 // The outward normal of each record in the capture's axes, for lit captures: octahedral, 16
 // bits a component biased so that 0 means none (the renderer then takes the shortest axis).
 uint HasNormals;
@@ -159,12 +165,13 @@ void WriteInactive(uint Offset)
 [numthreads(THREADGROUP_SIZE, 1, 1)]
 void MainCS(uint3 GroupId : SV_GroupID, uint GroupThreadIndex : SV_GroupIndex)
 {
-	const uint Index = GetUnWrappedDispatchThreadId(GroupId, GroupThreadIndex, THREADGROUP_SIZE);
-	if (Index >= Splats)
+	const uint Slot = GetUnWrappedDispatchThreadId(GroupId, GroupThreadIndex, THREADGROUP_SIZE);
+	if (Slot >= Splats)
 	{
 		return;
 	}
-	const uint Offset = Index * SplatStride;
+	const uint Index = HasClusterRecords != 0u ? ClusterRecords[Slot] : Slot; // the record
+	const uint Offset = Slot * SplatStride;
 	const uint4 A = SplatA[Index];
 	const uint4 B = SplatB[Index];
 	const uint4 C = SplatC[Index];
@@ -173,7 +180,7 @@ void MainCS(uint3 GroupId : SV_GroupID, uint GroupThreadIndex : SV_GroupIndex)
 		WriteInactive(Offset);
 		if (HasNormals != 0u)
 		{
-			RWNormalBuffer[Index] = 0u;
+			RWNormalBuffer[Slot] = 0u;
 		}
 		return;
 	}
@@ -252,7 +259,7 @@ void MainCS(uint3 GroupId : SV_GroupID, uint GroupThreadIndex : SV_GroupIndex)
 	if (HasNormals != 0u)
 	{
 		const uint Code = Normals[Index];
-		RWNormalBuffer[Index] = (Code & 0x10000u) != 0u ? PackNormal(RotateByQuat(Q, DecodeNormal(Code & 0xFFFFu, A.w))) : 0u;
+		RWNormalBuffer[Slot] = (Code & 0x10000u) != 0u ? PackNormal(RotateByQuat(Q, DecodeNormal(Code & 0xFFFFu, A.w))) : 0u;
 	}
 
 	float3 Sh0 = float3(Luts[C.w & 255u].y, Luts[(C.w >> 8) & 255u].y, Luts[(C.w >> 16) & 255u].y);

@@ -70,7 +70,7 @@ std::vector<Policy> compressionPolicies(const std::map<uint32_t,CompressionCosts
     for(size_t i=0;i<attributes.size();++i){
         const uint32_t attribute=attributes[i];const auto& c=options[i][selected.path[i]].candidate;
         Policy p;p.attribute=attribute;p.codec=c.codec;p.model=c.model;p.family=costs.at(attribute).family;
-        if(attribute==OpacityScales||attribute==Normals)p.flags=OptionalAttribute;
+        if(attribute==OpacityScales||attribute==Normals||attribute==ClusterBoxes||attribute==ClusterIds)p.flags=OptionalAttribute;
         result.push_back(p);
     }
     return result;

@@ -14,6 +14,7 @@
 // where the batch starts. A splat fainter than its cutoff collapses to a point.
 
 #include "/Engine/Private/VertexFactoryCommon.ush"
+#include "/Plugin/VGS/Private/SplatRenderer/VGSSplatClusterBoxes.ush"
 
 /** The first splat of this draw's batch. */
 uint VGSShadowFirstSplat;
@@ -100,7 +101,7 @@ float3 VGSShadowCorner(uint Splat, uint Corner, out float3 Outward)
 		const uint Mask11 = (1u << 11) - 1u;
 		const uint Mask10 = (1u << 10) - 1u;
 		const float3 P = float3(float((Packed.y >> 10) & Mask21), float(((Packed.x >> 21) | (Packed.y << 11)) & Mask21), float(Packed.x & Mask21));
-		Position = P * VGSSplatShadow.PositionScale + VGSSplatShadow.PositionBias;
+		Position = VGSQuantizedPosition(VGSSplatShadow.ClusterBoxes, VGSSplatShadow.NumClusters, Splat, P);
 		const float3 S = float3(float(Packed.z >> 21), float((Packed.z >> 10) & Mask11), float(Packed.z & Mask10));
 		Scale = exp(S * VGSSplatShadow.ScaleScale + VGSSplatShadow.ScaleBias);
 		Rotation.x = float(Packed.w >> 21) * (2.0f / 2047.0f) - 1.0f;

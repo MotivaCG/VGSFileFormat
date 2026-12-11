@@ -200,6 +200,27 @@ struct Signature {
 };
 
 /**
+ * Neighbouring records of one chunk and the box they stay in, for culling, binning and
+ * sorting a few hundred boxes instead of every splat. Captures written since clusters were
+ * added to the format (FORMAT.md, Clusters) carry them; older ones have none.
+ *
+ * A cluster's records are entries @ref first to first + count - 1 of the chunk's cluster
+ * record list (Frame::clusterRecords, ChunkData::clusterRecords), which holds every record
+ * of the chunk once, cluster by cluster, each cluster's in ascending order. A renderer that
+ * draws record clusterRecords[i] at slot i has every cluster in one contiguous range.
+ */
+struct Cluster {
+  uint64_t first = 0; ///< First entry of the cluster in the chunk's cluster record list.
+  uint64_t count = 0; ///< Number of records.
+  /**
+   * Box every live position of these records stays in over the whole chunk: minXYZ then
+   * maxXYZ, in the same space as Frame::positions. Its minimum is above its maximum when
+   * none of them is alive in the chunk.
+   */
+  float bounds[6] = {};
+};
+
+/**
  * One instant of the capture, as plain arrays ready to upload or iterate.
  *
  * The pointers belong to the Capture and are replaced by the next setTime(); copy any
@@ -239,6 +260,12 @@ struct Frame {
    * the capture carries none. Unit length, in the same space as @ref positions.
    */
   const float *normals = nullptr;
+
+  /** The chunk's clusters; null when it has none. See Cluster. */
+  const Cluster *clusters = nullptr;
+  size_t clusterCount = 0; ///< Number of entries in @ref clusters.
+  /** Every record of the chunk, cluster by cluster (@ref splatCount entries); null without clusters. */
+  const uint32_t *clusterRecords = nullptr;
 };
 
 /**
@@ -321,6 +348,15 @@ struct ChunkData {
   size_t bufferCount = 0;            ///< Number of entries in @ref buffers.
   /** Total size of all buffers, in bytes: the cost of uploading the chunk. */
   uint64_t totalBytes = 0;
+  /**
+   * The chunk's clusters, read from its cluster buffers (which are among @ref buffers
+   * too); null when it has none. See Cluster.
+   */
+  const Cluster *clusters = nullptr;
+  size_t clusterCount = 0; ///< Number of entries in @ref clusters.
+  /** Every record of the chunk, cluster by cluster; null without clusters. */
+  const uint32_t *clusterRecords = nullptr;
+  uint64_t clusterRecordCount = 0; ///< Number of entries in @ref clusterRecords.
 };
 
 /**

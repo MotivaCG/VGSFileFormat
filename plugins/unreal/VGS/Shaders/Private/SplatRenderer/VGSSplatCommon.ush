@@ -1,10 +1,25 @@
-// VGS: a copy of Epic's GaussianSplat renderer (UE 5.9.0, CL 60351404), renamed by plugins/unreal/tools/copy_epic_splat_renderer.py.
+// VGS: a copy of Epic's GaussianSplat renderer (UE 5.9.0, CL 61469031), renamed by plugins/unreal/tools/copy_epic_splat_renderer.py.
 // What VGS changed is marked "VGS CHANGE"; see plugins/unreal/EPIC_RENDERER_COPY.md.
 // Copyright Epic Games, Inc. All Rights Reserved.
+// Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #pragma once
 
 #include "/Plugin/VGS/Shared/VGSSplatDefinitions.h"
+
+uint ComputeVGSSplatSortKey(float4 ClipPosition, float ViewZ, uint SortKeyBits, uint SortKeyFrontToBack)
+{
+	if (SortKeyBits >= 32u)
+	{
+		return SortKeyFrontToBack ? asuint(ViewZ) : ~asuint(ViewZ);
+	}
+
+	const uint MaxValue = (1u << SortKeyBits) - 2u;
+	const float DeviceZ = saturate(ClipPosition.z / ClipPosition.w);
+	const float Dist01 = 1.0f - DeviceZ;
+	const uint QuantizedValue = min((uint) (Dist01 * (float) MaxValue + 0.5f), MaxValue);
+	return SortKeyFrontToBack ? QuantizedValue : (MaxValue - QuantizedValue);
+}
 
 struct FShadedVGSSplatData
 {

@@ -79,6 +79,13 @@ struct PackedChunk {
     std::vector<float> trackCoefs;
     std::shared_ptr<const vgs::detail::TrackChunk> tracks;
 
+    // The chunk's clusters (FORMAT.md, Clusters), empty for a capture written without them:
+    // per cluster its first entry in clusterRecords and its count, and its box over the
+    // chunk (minXYZ, maxXYZ); clusterRecords lists every splat once, cluster by cluster.
+    std::vector<uint32_t> clusterRanges;
+    std::vector<float> clusterBounds;
+    std::vector<uint32_t> clusterRecords;
+
     // The shared tables, kept to evaluate the basis at each instant.
     std::vector<uint8_t> positionTrajectories, sh0Trajectories, opacityTrajectories, rotationInitial, rotationDeltas;
     float rotationLut[256] = {};

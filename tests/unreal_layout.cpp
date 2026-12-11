@@ -72,7 +72,11 @@ Splat readFloat(const uint8_t *record, int coefficients) {
   return s;
 }
 
-Splat readQuantized(const uint8_t *record, int coefficients, const Quantization &q) {
+/* As the renderer reads a quantized record: its position in its cluster's box
+ * (UnpackVGSSplatData, GetQuantizedPositionScale). */
+Splat readQuantized(const uint8_t *record, int coefficients, const Quantization &q, const ClusterRecord &cluster) {
+  float positionScale[3], positionBias[3];
+  clusterPositionStep(cluster, positionScale, positionBias);
   const uint32_t x = word(record), y = word(record + 4), z = word(record + 8), w = word(record + 12);
   const uint32_t m21 = (1u << 21) - 1, m11 = (1u << 11) - 1, m10 = (1u << 10) - 1;
   Splat s;
@@ -81,7 +85,7 @@ Splat readQuantized(const uint8_t *record, int coefficients, const Quantization 
   // Unpack_11_11_10_Exp
   const float l[3] = {float(z >> 21), float((z >> 10) & m11), float(z & m10)};
   for (int c = 0; c < 3; ++c) {
-    s.position[c] = p[c] * q.positionScale[c] + q.positionBias[c];
+    s.position[c] = p[c] * positionScale[c] + positionBias[c];
     s.scale[c] = std::exp(l[c] * q.scaleScale[c] + q.scaleBias[c]);
   }
   // UnpackQuat
@@ -259,7 +263,11 @@ Errors checkLayouts(const FrameView &frame, double *floatMs = nullptr, double *q
   std::vector<uint8_t> quantized(n * quantizedStride(k) + 1, 0xCD);
   auto t2 = std::chrono::steady_clock::now();
   const Quantization q = quantization(measure(frame, 0, n));
-  packQuantized(frame, q, 0, n, quantized.data());
+  // An odd cluster size, and packed in two spans that start inside clusters.
+  const std::vector<ClusterRecord> clusters = sequentialClusters(frame, 37);
+  require(clusters.size() == (n + 36) / 37, "cluster count");
+  packQuantized(frame, q, 0, n / 2, quantized.data(), clusters.data(), clusters.size());
+  packQuantized(frame, q, n / 2, n, quantized.data(), clusters.data(), clusters.size());
   auto t3 = std::chrono::steady_clock::now();
   require(quantized.back() == 0xCD, "packQuantized wrote past its records");
   if (floatMs) *floatMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
@@ -290,13 +298,25 @@ Errors checkLayouts(const FrameView &frame, double *floatMs = nullptr, double *q
       for (int c = 0; c < 3; ++c)
         require(a.sh[j * 3 + c] == frame.sh[(size_t(j) * n + i) * 3 + c], "float harmonics");
 
-    const Splat b = readQuantized(quantized.data() + i * quantizedStride(k), k, q);
+    const ClusterRecord &cluster = clusters[i / 37];
+    require(cluster.splatOffset <= i && i < size_t(cluster.splatOffset) + cluster.splatCount, "record outside its cluster");
+    const Splat b = readQuantized(quantized.data() + i * quantizedStride(k), k, q, cluster);
+    float positionStep[3], positionBias[3];
+    clusterPositionStep(cluster, positionStep, positionBias);
     const auto within = [&](double error, float scale, const char *what) {
       require(error <= 0.5 * scale + eps * (1 + scale), std::string("quantized ") + what + " beyond half a step");
     };
     for (int c = 0; c < 3; ++c) {
+      // The box holds the splat as far as it reaches (SplatBoundsScale times its largest scale).
+      const float *sc = frame.scales + i * 3;
+      const float reach = SplatBoundsScale * std::max({std::abs(sc[0]), std::abs(sc[1]), std::abs(sc[2])});
+      if (reach > 0.0f) {
+        require(frame.positions[i * 3 + c] - reach >= cluster.boundsMin[c] - eps * (1 + std::abs(cluster.boundsMin[c])) &&
+                    frame.positions[i * 3 + c] + reach <= cluster.boundsMax[c] + eps * (1 + std::abs(cluster.boundsMax[c])),
+                "a splat reaches outside its cluster's box");
+      }
       const double dp = std::abs(b.position[c] - frame.positions[i * 3 + c]);
-      within(dp, q.positionScale[c], "position");
+      within(dp, positionStep[c], "position");
       e.position = std::max(e.position, dp);
       const double ds = std::abs(std::log(b.scale[c]) - logScale(frame.scales[i * 3 + c]));
       within(ds, q.scaleScale[c], "scale");
@@ -395,11 +415,12 @@ void intensity() {
   packFloat(f.view, 0, f.view.count, floats.data(), g);
   std::vector<uint8_t> quantized(f.view.count * quantizedStride(k));
   Quantization q = quantization(measure(f.view, 0, f.view.count));
-  packQuantized(f.view, q, 0, f.view.count, quantized.data());
+  const std::vector<ClusterRecord> clusters = sequentialClusters(f.view);
+  packQuantized(f.view, q, 0, f.view.count, quantized.data(), clusters.data(), clusters.size());
   applyGain(q, g);
   for (size_t i = 0; i < f.view.count; ++i) {
     const Splat a = readFloat(floats.data() + i * floatStride(k), k);
-    const Splat b = readQuantized(quantized.data() + i * quantizedStride(k), k, q);
+    const Splat b = readQuantized(quantized.data() + i * quantizedStride(k), k, q, clusters[i / RecordsPerCluster]);
     for (int c = 0; c < 3; ++c) {
       const float want = f.radiance[i * 4 + c] * g.m + g.dcOffset;
       require(a.color[c] == want, "float colour does not carry the gain");

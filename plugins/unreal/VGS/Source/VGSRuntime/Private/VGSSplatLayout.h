@@ -17,7 +17,11 @@
  *              11:11:10 (w rebuilt, kept non-negative), DC rgb + opacity 8:8:8:8, then
  *              4 bytes (8:8:8, low byte unused) per further SH coefficient. Every field is
  *              q * scale + bias, with the scales and biases handed to the renderer beside
- *              the buffer (FGaussianSplatRenderProxy).
+ *              the buffer (FGaussianSplatRenderProxy), except the position: since 5.9 it is
+ *              relative to the box of its record's cluster (min + q * (max - min) / (2^21 - 1)).
+ *
+ * Both come with clusters (ClusterRecord): runs of records with a box around them, which the
+ * renderer culls, bins and shades by and cannot draw without.
  *
  * Nothing is converted per splat. The renderer applies the object's LocalToWorld to the
  * positions and to the covariance it builds from rotation and scale, and its WorldToLocal
@@ -33,6 +37,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <vector>
 
 namespace vgsunreal {
 
@@ -76,6 +81,73 @@ inline uint32_t floatStride(int coefficients) {
 }
 inline uint32_t quantizedStride(int coefficients) {
   return QuantizedBaseStride + 4u * uint32_t(coefficients);
+}
+
+
+// ---- clusters -------------------------------------------------------------------------
+
+/* The renderer's cluster (VGSSplatCluster.h, a copy of Epic's FGaussianSplatCluster). */
+struct ClusterRecord {
+  float boundsMin[3];
+  uint32_t splatOffset;
+  float boundsMax[3];
+  uint32_t splatCount;
+  uint32_t level = 0;
+  float error = 0.0f;
+  uint32_t parentIndex = ~0u;
+  uint32_t padding = 0;
+};
+static_assert(sizeof(ClusterRecord) == 48, "the renderer reads three float4s per cluster");
+
+/* How far a splat reaches from its centre, in its largest scale: Epic's cluster bounds
+ * (GaussianSplatCommon.h, SplatBoundsScale: sqrt(2) times GAUSSIAN_SPLAT_RADIUS, 2). */
+constexpr float SplatBoundsScale = 1.41421356f * 2.0f;
+/* Records per cluster where the plugin cuts them itself (CPU frames, captures without
+ * clusters): the format's default (vgs::EncodeOptions::clusterRecords). */
+constexpr uint32_t RecordsPerCluster = 256;
+
+/* Clusters of `perCluster` consecutive records, each with the box its splats reach. A record
+ * with no size (not alive) or a NaN is left out of its box; a cluster with none gets an empty
+ * box at the origin. */
+inline std::vector<ClusterRecord> sequentialClusters(const FrameView &frame, uint32_t perCluster = RecordsPerCluster) {
+  std::vector<ClusterRecord> out;
+  perCluster = std::max(perCluster, 1u);
+  for (size_t first = 0; first < frame.count; first += perCluster) {
+    ClusterRecord c;
+    c.splatOffset = uint32_t(first);
+    c.splatCount = uint32_t(std::min<size_t>(perCluster, frame.count - first));
+    const float big = std::numeric_limits<float>::max();
+    float lo[3] = {big, big, big}, hi[3] = {-big, -big, -big};
+    for (size_t i = first; i < first + c.splatCount; ++i) {
+      const float *p = frame.positions + i * 3, *sc = frame.scales + i * 3;
+      const float largest = std::max({std::abs(sc[0]), std::abs(sc[1]), std::abs(sc[2])});
+      if (!(largest > 0.0f) || !std::isfinite(largest) || !std::isfinite(p[0] + p[1] + p[2]))
+        continue;
+      for (int a = 0; a < 3; ++a) {
+        lo[a] = std::min(lo[a], p[a] - SplatBoundsScale * largest);
+        hi[a] = std::max(hi[a], p[a] + SplatBoundsScale * largest);
+      }
+    }
+    for (int a = 0; a < 3; ++a) {
+      c.boundsMin[a] = lo[a] <= hi[a] ? lo[a] : 0.0f;
+      c.boundsMax[a] = lo[a] <= hi[a] ? hi[a] : 0.0f;
+    }
+    out.push_back(c);
+  }
+  return out;
+}
+
+/* The clusters' boxes for the shadow passes (FVGSSplatRenderProxy::ClusterBoxBuffer,
+ * VGSSplatClusterBoxes.ush): two uint4 a cluster, min bits + first record, max bits + count. */
+inline std::vector<uint32_t> clusterBoxes(const ClusterRecord *clusters, size_t count) {
+  std::vector<uint32_t> out(count * 8);
+  for (size_t i = 0; i < count; ++i) {
+    std::memcpy(&out[i * 8], clusters[i].boundsMin, 12);
+    out[i * 8 + 3] = clusters[i].splatOffset;
+    std::memcpy(&out[i * 8 + 4], clusters[i].boundsMax, 12);
+    out[i * 8 + 7] = clusters[i].splatCount;
+  }
+  return out;
 }
 
 // ---- axes -----------------------------------------------------------------------------
@@ -248,7 +320,8 @@ inline Ranges measure(const FrameView &frame, size_t begin, size_t end) {
 }
 
 /* What the renderer multiplies and adds to each quantized field (value = q * scale +
- * bias): the proxy's PositionScale/Bias, ScaleScale/Bias, ColorScale/Bias, SHScale/Bias. */
+ * bias): the proxy's ScaleScale/Bias, ColorScale/Bias, SHScale/Bias. The position's are no
+ * longer the renderer's (its cluster's box is, see packQuantized); they stay for reference. */
 struct Quantization {
   float positionScale[3], positionBias[3];
   float scaleScale[3], scaleBias[3];
@@ -300,19 +373,45 @@ inline uint32_t quantize(float value, float scale, float bias, uint32_t maxValue
   return q >= float(maxValue) ? maxValue : uint32_t(q);
 }
 
-/* Writes records [begin, end) into `buffer`, which holds count * quantizedStride records. */
+/* A record's position step and origin in its cluster's box, as the renderer reads it
+ * (FVGSSplatShared::GetQuantizedPositionScale, with the box's minimum as the bias). */
+inline void clusterPositionStep(const ClusterRecord &c, float scale[3], float bias[3]) {
+  for (int a = 0; a < 3; ++a) {
+    scale[a] = (c.boundsMax[a] - c.boundsMin[a]) / float((1u << 21) - 1);
+    bias[a] = c.boundsMin[a];
+  }
+}
+
+/* Writes records [begin, end) into `buffer`, which holds count * quantizedStride records.
+ * `clusters` cover every record, in record order: each position is kept relative to its
+ * cluster's box. */
 inline void packQuantized(const FrameView &frame, const Quantization &q, size_t begin, size_t end,
-                          uint8_t *buffer) {
+                          uint8_t *buffer, const ClusterRecord *clusters, size_t clusterCount) {
   const int coefficients = frame.sh ? frame.shCoefficients : 0;
   const size_t stride = quantizedStride(coefficients);
   constexpr uint32_t mask21 = (1u << 21) - 1, mask11 = (1u << 11) - 1, mask10 = (1u << 10) - 1;
   constexpr float rotationScale11 = 2.0f / 2047.0f, rotationScale10 = 2.0f / 1023.0f;
+  // The cluster of `begin`, then onwards with the records.
+  size_t cluster = size_t(std::upper_bound(clusters, clusters + clusterCount, begin,
+                                           [](size_t record, const ClusterRecord &c) { return record < c.splatOffset; }) - clusters);
+  cluster = cluster > 0 ? cluster - 1 : 0;
+  float positionScale[3] = {0, 0, 0}, positionBias[3] = {0, 0, 0};
+  size_t clusterEnd = 0;
+  if (clusterCount > 0) {
+    clusterPositionStep(clusters[cluster], positionScale, positionBias);
+    clusterEnd = size_t(clusters[cluster].splatOffset) + clusters[cluster].splatCount;
+  }
   for (size_t i = begin; i < end; ++i) {
+    while (cluster + 1 < clusterCount && i >= clusterEnd) {
+      ++cluster;
+      clusterPositionStep(clusters[cluster], positionScale, positionBias);
+      clusterEnd = size_t(clusters[cluster].splatOffset) + clusters[cluster].splatCount;
+    }
     uint32_t words[5];
     const float *p = frame.positions + i * 3;
-    const uint32_t px = quantize(p[0], q.positionScale[0], q.positionBias[0], mask21);
-    const uint32_t py = quantize(p[1], q.positionScale[1], q.positionBias[1], mask21);
-    const uint32_t pz = quantize(p[2], q.positionScale[2], q.positionBias[2], mask21);
+    const uint32_t px = quantize(p[0], positionScale[0], positionBias[0], mask21);
+    const uint32_t py = quantize(p[1], positionScale[1], positionBias[1], mask21);
+    const uint32_t pz = quantize(p[2], positionScale[2], positionBias[2], mask21);
     words[0] = pz | (py << 21);
     words[1] = (py >> 11) | (px << 10);
 

@@ -1,6 +1,7 @@
-// VGS: a copy of Epic's GaussianSplat renderer (UE 5.9.0, CL 60351404), renamed by plugins/unreal/tools/copy_epic_splat_renderer.py.
+// VGS: a copy of Epic's GaussianSplat renderer (UE 5.9.0, CL 61469031), renamed by plugins/unreal/tools/copy_epic_splat_renderer.py.
 // What VGS changed is marked "VGS CHANGE"; see plugins/unreal/EPIC_RENDERER_COPY.md.
 // Copyright Epic Games, Inc. All Rights Reserved.
+// Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #pragma once
 
@@ -24,7 +25,9 @@ public:
 
 	int32 SplatID = INDEX_NONE;
 	uint32 NumSplats = 0;
-	uint32 NumLOD0Splats = 0;
+	int32 FinestLODLevel = 0;
+	TArray<uint32> LODSplatCounts;
+	uint32 FinestResidentSplatOffset = 0;
 	int32  SHDegree = 0;
 	EVGSSplatCoordinateSpace SHCoordinateSpace = EVGSSplatCoordinateSpace::LH_FRU;
 
@@ -32,12 +35,13 @@ public:
 	uint32 GpuDataStride = 0;
 	uint32 BufferFormat = 0;
 
-	// Cluster table, null with a count of zero when the asset was built without clustering
 	TRefCountPtr<FRDGPooledBuffer> ClusterBuffer; // set on render thread in RegisterComponent
 	uint32 NumClusters = 0;
+	// VGS CHANGE: the clusters' boxes again, for the shadow passes, which read quantized records
+	// without their cluster (VGSSplatClusterBoxes.ush): two uint4 a cluster, a typed buffer
+	// (PF_R32G32B32A32_UINT). Only needed when BufferFormat is quantized.
+	TRefCountPtr<FRDGPooledBuffer> ClusterBoxBuffer;
 
-	FVector3f PositionScale = FVector3f::One();
-	FVector3f PositionBias  = FVector3f::Zero();
 	FVector3f ScaleScale	= FVector3f::One();
 	FVector3f ScaleBias		= FVector3f::Zero();
 	FVector3f SHScale		= FVector3f::One();
@@ -101,7 +105,11 @@ public:
 	bool bCastShadow = false;
 
 	bool HasClusters() const { return NumClusters > 0 && ClusterBuffer.IsValid(); }
-	uint32 GetNumLOD0Splats() const { return NumLOD0Splats > 0 ? FMath::Min(NumLOD0Splats, NumSplats) : NumSplats; }
+	int32 GetFinestLODLevel() const { return FinestLODLevel; }
+	uint32 GetNumSplats(int32 LODLevel) const
+	{
+		return LODSplatCounts.IsValidIndex(LODLevel) ? FMath::Min(LODSplatCounts[LODLevel], NumSplats) : 0;
+	}
 };
 
 struct FVGSSplatRenderItem

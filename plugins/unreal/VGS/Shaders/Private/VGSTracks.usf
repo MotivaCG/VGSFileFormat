@@ -36,6 +36,12 @@ float DensityExponent;
 
 uint SplatStride;
 RWByteAddressBuffer RWSplatBuffer;
+
+// Slot Slot of the output holds record ClusterRecords[Slot] when HasClusterRecords is 1 (the
+// chunk's clusters, vgsb_packed_chunk::cluster_records), so that each cluster's records are
+// one contiguous range of the renderer's buffer; else record Slot.
+StructuredBuffer<uint> ClusterRecords;
+uint HasClusterRecords;
 uint HasNormals;
 RWStructuredBuffer<uint> RWNormalBuffer;
 
@@ -134,12 +140,13 @@ void WriteInactive(uint Offset)
 [numthreads(THREADGROUP_SIZE, 1, 1)]
 void MainCS(uint3 GroupId : SV_GroupID, uint GroupThreadIndex : SV_GroupIndex)
 {
-	const uint Index = GetUnWrappedDispatchThreadId(GroupId, GroupThreadIndex, THREADGROUP_SIZE);
-	if (Index >= Splats)
+	const uint Slot = GetUnWrappedDispatchThreadId(GroupId, GroupThreadIndex, THREADGROUP_SIZE);
+	if (Slot >= Splats)
 	{
 		return;
 	}
-	const uint Offset = Index * SplatStride;
+	const uint Index = HasClusterRecords != 0u ? ClusterRecords[Slot] : Slot; // the record
+	const uint Offset = Slot * SplatStride;
 	const uint4 W0 = Tracks[Index * 4u];      // bone | first | end, modes | SH entry, coefficient starts
 	const uint4 W1 = Tracks[Index * 4u + 1u]; // colour start, position in the bone's frame
 	const uint4 W2 = Tracks[Index * 4u + 2u]; // base rotation
@@ -153,7 +160,7 @@ void MainCS(uint3 GroupId : SV_GroupID, uint GroupThreadIndex : SV_GroupIndex)
 		WriteInactive(Offset);
 		if (HasNormals != 0u)
 		{
-			RWNormalBuffer[Index] = 0u;
+			RWNormalBuffer[Slot] = 0u;
 		}
 		return;
 	}
@@ -201,7 +208,7 @@ void MainCS(uint3 GroupId : SV_GroupID, uint GroupThreadIndex : SV_GroupIndex)
 			const float3 Local = (float3(Axes == A1) * Px + float3(Axes == A2) * Py + float3(Axes == A0) * Z) / Norm;
 			Word = PackNormal(RotateByQuat(Q, Local));
 		}
-		RWNormalBuffer[Index] = Word;
+		RWNormalBuffer[Slot] = Word;
 	}
 
 	RWSplatBuffer.Store3(Offset + FVGSSplatShared::EFloat_PositionOffset, asuint(P));

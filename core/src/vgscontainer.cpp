@@ -68,6 +68,10 @@ const char *attributeName(uint32_t id) {
     return group[id - 32];
   if (id >= TrackLives && id <= TrackShLabels)
     return trackGroup[id - TrackLives];
+  if (id == ClusterBoxes)
+    return "cluster_boxes";
+  if (id == ClusterIds)
+    return "cluster_ids";
   return "unknown";
 }
 // The IEEE CRC-32 (zlib's), eight bytes a step through eight tables ("slicing by eight"):
@@ -366,8 +370,9 @@ ChunkDirectory readChunkDirectory(const Header &h, size_t index,
                         p.attribute == ShTemporalBook;
     const uint32_t shPlanes = h.shDegree == 3 ? 5 :
                               h.shDegree == 2 ? 3 : h.shDegree;
-    // Each encoding has its own attributes; motion samples and normals serve both.
-    const bool shared = p.attribute == MotionSamples || p.attribute == Normals;
+    // Each encoding has its own attributes; motion samples, normals and clusters serve both.
+    const bool shared = p.attribute == MotionSamples || p.attribute == Normals ||
+                        p.attribute == ClusterBoxes || p.attribute == ClusterIds;
     const bool wrongEncoding = known && !shared && isTrackAttribute(p.attribute) != (h.encoding == 3);
     if (p.group >= ng || wrongEncoding || (known && p.layer != layer(p.attribute)) ||
         !declaresLayer(h, p.layer) || p.layer < lastLayer || !p.size ||

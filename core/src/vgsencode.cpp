@@ -887,21 +887,191 @@ std::vector<InputPage> pages(const SourceChunk &c, const uint8_t *mint,
   }
   return out;
 }
+// The ClusterBoxes array for clusters of the given sizes, with empty boxes that
+// encodeSource fills in once the chunk can be decoded.
+SourceArray clusterBoxesArray(const std::vector<uint32_t> &sizes) {
+  SourceArray a{ClusterBoxes, 0, 0, uint64_t(sizes.size()) * ClusterWords * 4, {}, {}};
+  a.spec.kind = 2;
+  a.spec.family = 0;
+  a.spec.width = 4;
+  a.spec.rows = uint64_t(sizes.size()) * ClusterWords;
+  a.spec.fields = {16, 16};
+  a.data.assign(size_t(a.size), 0);
+  for (size_t i = 0; i < sizes.size(); ++i)
+    std::memcpy(a.data.data() + i * ClusterWords * 4, &sizes[i], 4);
+  return a;
+}
+// A group's ClusterIds array: two bytes per record, low then high.
+SourceArray clusterIdsArray(uint32_t group, const uint32_t *ids, uint64_t n) {
+  SourceArray a{ClusterIds, group, 0, n * 2, {}, {}};
+  a.spec.kind = 1;
+  a.spec.family = 3;
+  a.spec.rows = n;
+  a.spec.fields = {0, 0};
+  a.data.resize(size_t(n * 2));
+  for (uint64_t i = 0; i < n; ++i) {
+    a.data[size_t(i * 2)] = uint8_t(ids[i]);
+    a.data[size_t(i * 2 + 1)] = uint8_t(ids[i] >> 8);
+  }
+  return a;
+}
+// The chunk's records, groups in order, split into clusters of neighbours where each
+// first shows (detail::clusterOrder): every record's cluster, and the clusters' sizes.
+// Decodes the chunk's positions to find where that is, so it serves any way a group
+// stores them. Empty when the chunk cannot be decoded or has too many clusters to number
+// in two bytes.
+struct ClusterAssignment {
+  std::vector<uint32_t> of;     // per record
+  std::vector<uint32_t> sizes;  // per cluster
+};
+ClusterAssignment assignClusters(const SourceChunk &c, const uint8_t *mint, uint32_t maxRecords) {
+  ClusterAssignment result;
+  try {
+    DecodedChunk positions;
+    positions.groups = c.groups;
+    std::vector<const uint8_t *> lives(c.groups.size(), nullptr);
+    uint64_t records = 0;
+    for (const auto &g : c.groups)
+      if (g.type == 1)
+        records += g.splats;
+    if (records < 2)
+      return result;
+    for (const auto &a : c.arrays) {
+      const uint8_t *bytes = a.data.empty() ? mint + a.offset : a.data.data();
+      if (a.attribute == Lifetimes && a.group < c.groups.size() &&
+          a.size == c.groups[a.group].splats * 2)
+        lives[a.group] = bytes;
+      if (!FrameDecoder::usedByPositions(a.attribute))
+        continue;
+      DecodedPage page;
+      page.descriptor.attribute = a.attribute;
+      page.descriptor.group = a.group;
+      page.descriptor.layer = detail::layer(a.attribute);
+      page.descriptor.spec = a.spec;
+      page.descriptor.totalRows = a.spec.rows;
+      page.descriptor.decodedSize = a.size;
+      page.bytes.assign(bytes, bytes + a.size);
+      positions.pages.push_back(std::move(page));
+    }
+    const FrameDecoder decoder(positions, 1.0 / 30.0, FrameDecoder::Contents::Positions);
+    // Where each record first shows: the sample it is born at (or the first, for one that
+    // never shows), so a few evaluations serve every record.
+    const uint64_t intervals = std::max<uint64_t>(1, c.entry.intervals);
+    std::vector<uint8_t> born(static_cast<size_t>(records), 0);
+    uint64_t at = 0;
+    for (size_t g = 0; g < c.groups.size(); ++g) {
+      if (c.groups[g].type != 1)
+        continue;
+      for (uint64_t i = 0; i < c.groups[g].splats; ++i)
+        if (lives[g] && lives[g][i * 2] < lives[g][i * 2 + 1])
+          born[size_t(at + i)] = uint8_t(std::min<uint64_t>(lives[g][i * 2], intervals - 1));
+      at += c.groups[g].splats;
+    }
+    std::vector<float> where(static_cast<size_t>(records) * 3), evaluated;
+    for (uint64_t s = 0; s < intervals; ++s) {
+      if (std::find(born.begin(), born.end(), uint8_t(s)) == born.end())
+        continue;
+      decoder.evaluatePositions(double(s) / double(intervals), &evaluated);
+      if (evaluated.size() != where.size())
+        return result;
+      for (size_t r = 0; r < born.size(); ++r)
+        if (born[r] == s)
+          std::copy_n(&evaluated[r * 3], 3, &where[r * 3]);
+    }
+    double lo[3] = {1e300, 1e300, 1e300}, hi[3] = {-1e300, -1e300, -1e300};
+    for (size_t r = 0; r < born.size(); ++r)
+      for (int k = 0; k < 3; ++k) {
+        lo[k] = std::min(lo[k], double(where[r * 3 + size_t(k)]));
+        hi[k] = std::max(hi[k], double(where[r * 3 + size_t(k)]));
+      }
+    std::vector<uint32_t> q(static_cast<size_t>(records) * 3), items(static_cast<size_t>(records));
+    for (size_t r = 0; r < born.size(); ++r) {
+      items[r] = uint32_t(r);
+      for (int k = 0; k < 3; ++k) {
+        const double span = std::max(hi[k] - lo[k], 1e-9);
+        const double v = (double(where[r * 3 + size_t(k)]) - lo[k]) / span * 2097151.0;
+        q[r * 3 + size_t(k)] = uint32_t(std::min(2097151.0, std::max(0.0, v)));
+      }
+    }
+    std::vector<uint32_t> sizes;
+    detail::clusterOrder(q.data(), items.data(), items.size(), maxRecords, sizes);
+    if (sizes.size() > 65536)
+      return {};
+    // Numbered along a Morton curve through their centres, which is the order a group's
+    // runs then visit them in: neighbouring clusters get neighbouring numbers.
+    std::vector<std::pair<uint64_t, uint32_t>> centres(sizes.size());
+    size_t next = 0;
+    for (size_t k = 0; k < sizes.size(); ++k) {
+      uint64_t sum[3] = {0, 0, 0};
+      for (uint32_t i = 0; i < sizes[k]; ++i)
+        for (int a = 0; a < 3; ++a)
+          sum[a] += q[size_t(items[next + i]) * 3 + size_t(a)];
+      uint32_t centre[3];
+      for (int a = 0; a < 3; ++a)
+        centre[a] = uint32_t(sum[a] / sizes[k]);
+      centres[k] = {detail::clusterMorton(centre), uint32_t(k)};
+      next += sizes[k];
+    }
+    std::sort(centres.begin(), centres.end());
+    std::vector<uint32_t> number(sizes.size());
+    result.sizes.resize(sizes.size());
+    for (size_t k = 0; k < centres.size(); ++k) {
+      number[centres[k].second] = uint32_t(k);
+      result.sizes[k] = sizes[centres[k].second];
+    }
+    result.of.resize(items.size());
+    next = 0;
+    for (size_t k = 0; k < sizes.size(); ++k)
+      for (uint32_t i = 0; i < sizes[k]; ++i)
+        result.of[items[next++]] = number[k];
+  } catch (const Error &) {
+    return {};
+  }
+  return result;
+}
 // Splats in a group may be stored in any order that keeps them sorted by position rank
-// and by rotation rank: those are runs, described by the rank boundaries. Inside the
-// runs this puts them along a Morton curve through their quantised positions, so that
-// neighbours in an array are neighbours in space and the plain model that codes each
-// row from the one before finds small steps. A reader sees the same splats in another
-// order, which nothing depends on: a renderer sorts them by depth anyway. A group
-// holding an attribute this does not know how to permute is left as it is.
-SourceChunk spatialOrder(const SourceChunk &c, const uint8_t *mint) {
+// and by rotation rank: those are runs, described by the rank boundaries. With `reorder`,
+// inside the runs this puts them along a Morton curve through their quantised positions,
+// so that neighbours in an array are neighbours in space and the plain model that codes
+// each row from the one before finds small steps. A reader sees the same splats in another
+// order, which nothing depends on: a renderer sorts them by depth anyway. A group holding
+// an attribute this does not know how to permute is left as it is. Either way the chunk
+// gets its clusters (assignClusters): the shared ClusterBoxes array, whose boxes
+// encodeSource measures once the chunk can be decoded, and every splat group's
+// ClusterIds. Clusters are not runs of the arrays: the rank runs would cut every one of
+// them into pieces scattered over the whole capture, a box several times larger.
+// Ordering the runs by cluster instead of along the curve was measured larger too.
+SourceChunk spatialOrder(const SourceChunk &c, const uint8_t *mint, uint32_t clusterRecords,
+                         bool reorder = true) {
   SourceChunk out = c;
+  // Clusters the source had describe other records, or another order.
+  out.arrays.erase(std::remove_if(out.arrays.begin(), out.arrays.end(),
+                                  [](const SourceArray &a) {
+                                    return a.attribute == ClusterBoxes || a.attribute == ClusterIds;
+                                  }),
+                   out.arrays.end());
+  const ClusterAssignment clusters = assignClusters(out, mint, clusterRecords);
   const uint64_t samples = uint64_t(c.entry.intervals) + 1;
+  uint64_t groupStart = 0;
   for (uint32_t gi = 0; gi < c.groups.size(); ++gi) {
     const Group &g = c.groups[gi];
     const uint64_t n = g.splats;
-    if (g.type != 1 || n < 2)
+    const uint64_t start = groupStart;
+    if (g.type == 1)
+      groupStart += n;
+    if (g.type != 1 || !n)
       continue;
+    std::vector<uint32_t> order(static_cast<size_t>(n));
+    for (uint32_t i = 0; i < n; ++i)
+      order[i] = i;
+    auto emitIds = [&]() {
+      if (clusters.of.empty())
+        return;
+      std::vector<uint32_t> ids(static_cast<size_t>(n));
+      for (uint64_t r = 0; r < n; ++r)
+        ids[size_t(r)] = clusters.of[size_t(start + order[size_t(r)])];
+      out.arrays.push_back(clusterIdsArray(gi, ids.data(), n));
+    };
     std::vector<SourceArray *> arrays;
     for (auto &a : out.arrays)
       if (a.group == gi)
@@ -934,8 +1104,10 @@ SourceChunk spatialOrder(const SourceChunk &c, const uint8_t *mint) {
       where = find(PositionSamples);
       whereStride = samples * 8;
     }
-    if (!known || !where || where->size != n * whereStride)
+    if (!reorder || n < 2 || !known || !where || where->size != n * whereStride) {
+      emitIds();
       continue;
+    }
     // The run a splat is in: the first boundary past it, for positions and rotations.
     auto runs = [&](uint32_t id, int count) {
       std::vector<uint8_t> run(size_t(n), 0);
@@ -967,9 +1139,6 @@ SourceChunk spatialOrder(const SourceChunk &c, const uint8_t *mint) {
           code = code << 1 | ((word >> (shift + bit)) & 1);
       key[size_t(i)] = code;
     }
-    std::vector<uint32_t> order(static_cast<size_t>(n));
-    for (uint32_t i = 0; i < n; ++i)
-      order[i] = i;
     std::stable_sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) {
       if (positionRun[a] != positionRun[b]) return positionRun[a] < positionRun[b];
       if (rotationRun[a] != rotationRun[b]) return rotationRun[a] < rotationRun[b];
@@ -986,17 +1155,17 @@ SourceChunk spatialOrder(const SourceChunk &c, const uint8_t *mint) {
         const size_t width = a->attribute == PositionTerms ? 4 : 2;
         if (ranks.size() != n)
           throw Error("terms do not match the group");
-        std::vector<uint64_t> start(size_t(n) + 1, 0);
+        std::vector<uint64_t> begin(size_t(n) + 1, 0);
         for (size_t i = 0; i < n; ++i)
-          start[i + 1] = start[i] + ranks[i];
-        if (start[size_t(n)] * width != a->size)
+          begin[i + 1] = begin[i] + ranks[i];
+        if (begin[size_t(n)] * width != a->size)
           throw Error("terms do not match the group");
         std::vector<uint8_t> moved;
         moved.reserve(size_t(n));
         size_t at = 0;
         for (uint32_t i : order) {
           const size_t bytes = size_t(ranks[i]) * width;
-          std::memcpy(to.data() + at, from + start[i] * width, bytes);
+          std::memcpy(to.data() + at, from + begin[i] * width, bytes);
           at += bytes;
           moved.push_back(ranks[i]);
         }
@@ -1018,14 +1187,108 @@ SourceChunk spatialOrder(const SourceChunk &c, const uint8_t *mint) {
       }
       a->data = std::move(to);
     }
+    emitIds();
   }
+  if (!clusters.of.empty())
+    out.arrays.push_back(clusterBoxesArray(clusters.sizes));
   return out;
 }
 } // namespace
+// The clusters of a chunk being written: every record's (groups in order), and the box
+// each one's live positions stay in, once measured.
+struct ClusterPlan {
+  struct Box {
+    float lo[3] = {0, 0, 0}, hi[3] = {0, 0, 0};
+    bool any = false;
+  };
+  std::vector<uint32_t> owner;
+  std::vector<uint32_t> sizes;
+  std::vector<Box> boxes;
+};
+// Reads the chunk's ClusterBoxes and ClusterIds, or drops them when they do not describe
+// its records (a source that changed them, say): either both are there and agree, or
+// neither is written.
+static ClusterPlan checkClusters(SourceChunk &c, const uint8_t *mint) {
+  ClusterPlan plan;
+  auto drop = [&]() {
+    c.arrays.erase(std::remove_if(c.arrays.begin(), c.arrays.end(),
+                                  [](const SourceArray &a) {
+                                    return a.attribute == ClusterBoxes || a.attribute == ClusterIds;
+                                  }),
+                   c.arrays.end());
+    return ClusterPlan{};
+  };
+  auto bytesOf = [&](const SourceArray &a) { return a.data.empty() ? mint + a.offset : a.data.data(); };
+  const SourceArray *table = nullptr;
+  std::vector<const SourceArray *> ids(c.groups.size(), nullptr);
+  for (const auto &a : c.arrays) {
+    if (a.attribute == ClusterBoxes) {
+      if (table || a.group != 0)
+        return drop();
+      table = &a;
+    } else if (a.attribute == ClusterIds) {
+      if (a.group >= c.groups.size() || ids[a.group])
+        return drop();
+      ids[a.group] = &a;
+    }
+  }
+  if (!table)
+    return drop();
+  if (table->size % (ClusterWords * 4))
+    return drop();
+  plan.sizes = detail::clusterSizes(bytesOf(*table), table->size);
+  std::vector<uint64_t> counted(plan.sizes.size(), 0);
+  for (size_t g = 0; g < c.groups.size(); ++g) {
+    if (c.groups[g].type != 1) {
+      if (ids[g])
+        return drop();
+      continue;
+    }
+    const uint64_t n = c.groups[g].splats;
+    if (!n)
+      continue;
+    if (!ids[g] || ids[g]->size != n * 2)
+      return drop();
+    const uint8_t *b = bytesOf(*ids[g]);
+    for (uint64_t i = 0; i < n; ++i) {
+      const uint32_t id = uint32_t(b[i * 2]) | uint32_t(b[i * 2 + 1]) << 8;
+      if (id >= plan.sizes.size())
+        return drop();
+      ++counted[id];
+      plan.owner.push_back(id);
+    }
+  }
+  for (size_t k = 0; k < plan.sizes.size(); ++k)
+    if (counted[k] != plan.sizes[k] || !plan.sizes[k])
+      return drop();
+  plan.boxes.resize(plan.sizes.size());
+  return plan;
+}
+// Writes measured boxes into the ClusterBoxes array. A cluster with nothing alive in the
+// chunk gets an empty box, its minimum above its maximum.
+static void storeClusters(SourceChunk &c, const uint8_t *mint, const ClusterPlan &plan) {
+  for (auto &a : c.arrays) {
+    if (a.attribute != ClusterBoxes)
+      continue;
+    if (a.data.empty())
+      a.data.assign(mint + a.offset, mint + a.offset + a.size);
+    for (size_t k = 0; k < plan.boxes.size(); ++k) {
+      const auto &b = plan.boxes[k];
+      float box[6];
+      for (int i = 0; i < 3; ++i) {
+        box[i] = b.any ? b.lo[i] : std::numeric_limits<float>::max();
+        box[i + 3] = b.any ? b.hi[i] : -std::numeric_limits<float>::max();
+      }
+      std::memcpy(a.data.data() + k * ClusterWords * 4 + 4, box, sizeof box);
+    }
+  }
+}
 // measured by decoding the chunk that was just written. Only the base layer is
 // decoded and spherical harmonics are skipped: this needs positions, nothing else.
 // A chunk whose box cannot be measured keeps the conservative one it came in with.
-static void tighten(Header &h, size_t ci, const uint8_t *chunk, size_t size) {
+// With clusters, each one's box is measured the same way.
+static void tighten(Header &h, size_t ci, const uint8_t *chunk, size_t size,
+                    ClusterPlan *clusters = nullptr) {
   auto &entry = h.chunks[ci];
   const uint64_t intervals = entry.intervals;
   float lo[3] = {0, 0, 0}, hi[3] = {0, 0, 0};
@@ -1042,6 +1305,8 @@ static void tighten(Header &h, size_t ci, const uint8_t *chunk, size_t size) {
     std::vector<double> previousLocal;
     Motion previous;
     double radius = 0, step = 0;
+    static const std::vector<uint32_t> none;
+    const std::vector<uint32_t> &owner = clusters ? clusters->owner : none;
     struct Pair { double theta, scaleStep, scale; };
     std::vector<Pair> pairs;
     for (uint64_t s = 0; s <= intervals; ++s) {
@@ -1077,6 +1342,15 @@ static void tighten(Header &h, size_t ci, const uint8_t *chunk, size_t size) {
           lo[k] = any ? std::min(lo[k], v) : v;
           hi[k] = any ? std::max(hi[k], v) : v;
         }
+        if (i < owner.size()) {
+          auto &b = clusters->boxes[owner[size_t(i)]];
+          for (int k = 0; k < 3; ++k) {
+            const float v = frame.position[size_t(i) * 3 + size_t(k)];
+            b.lo[k] = b.any ? std::min(b.lo[k], v) : v;
+            b.hi[k] = b.any ? std::max(b.hi[k], v) : v;
+          }
+          b.any = true;
+        }
         if (decoder.hasMotion()) {
           const double *p = &local[size_t(i) * 3];
           radius = std::max(radius, std::sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]));
@@ -1108,8 +1382,17 @@ static void tighten(Header &h, size_t ci, const uint8_t *chunk, size_t size) {
       pad = std::max(pad, (second * radius + 2 * first * step) / 8);
     }
   } catch (const Error &) {
+    if (clusters)
+      for (auto &b : clusters->boxes)
+        b.any = false;
     return;
   }
+  if (clusters)
+    for (auto &b : clusters->boxes)
+      for (int k = 0; b.any && k < 3; ++k) {
+        b.lo[k] = float(b.lo[k] - pad);
+        b.hi[k] = float(b.hi[k] + pad);
+      }
   if (!any)
     return;
   for (int k = 0; k < 3; ++k) {
@@ -1124,6 +1407,8 @@ static Bytes encodeSource(Source src, const uint8_t *mint, const EncodeOptions &
                           const Progress &progress, const WriteSink &sink = {}) {
   if (options.pageRows < 1024 || options.pageRows > 1048576)
     throw Error("VGS pageRows outside 1024..1048576");
+  if (options.clusterRecords < 16 || options.clusterRecords > 1024)
+    throw Error("VGS clusterRecords outside 16..1024");
   if (options.chunkThreads > 64)
     throw Error("VGS chunkThreads outside 0..64");
   Header h = src.header;
@@ -1170,7 +1455,8 @@ static Bytes encodeSource(Source src, const uint8_t *mint, const EncodeOptions &
     if (stopped) throw Error("cancelled");
     // Encoding 3 arrives from its fitter already ordered and with one SH entry per track:
     // both passes below are about encoding 0's arrays.
-    if (options.spatialOrder && h.encoding != 3) sourceChunk=spatialOrder(sourceChunk,mint);
+    if (h.encoding != 3) sourceChunk=spatialOrder(sourceChunk,mint,options.clusterRecords,options.spatialOrder);
+    checkClusters(sourceChunk,mint);
     if (options.shPruneTolerance>0 && h.encoding != 3) sourceChunk=pruneSh(sourceChunk,mint,h.shDegree,options.shPruneTolerance);
     Measurement result;result.splats=sourceChunk.entry.splats;
     // Motion is checked here, before anything is written, rather than discovered by a
@@ -1279,7 +1565,8 @@ static Bytes encodeSource(Source src, const uint8_t *mint, const EncodeOptions &
   struct EncodedChunk {ChunkEntry entry;Bytes bytes;};
   parallelChunks(src.chunks.size(),options,getChunk,[&](SourceChunk sourceChunk,const std::atomic<bool> &stopped) {
     if (stopped) throw Error("cancelled");
-    if (options.spatialOrder && encodingHeader.encoding != 3) sourceChunk=spatialOrder(sourceChunk,mint);
+    if (encodingHeader.encoding != 3) sourceChunk=spatialOrder(sourceChunk,mint,options.clusterRecords,options.spatialOrder);
+    auto clusterPlan=checkClusters(sourceChunk,mint);
     if (options.shPruneTolerance>0 && encodingHeader.encoding != 3) sourceChunk=pruneSh(sourceChunk,mint,encodingHeader.shDegree,options.shPruneTolerance);
     auto inputs = pages(sourceChunk, mint, options.pageRows, encodingHeader.shDegree,
                         options.splitTemporalShPages);
@@ -1290,26 +1577,33 @@ static Bytes encodeSource(Source src, const uint8_t *mint, const EncodeOptions &
     ChunkDirectory d;
     d.groups = sourceChunk.groups;
     std::vector<Bytes> payloads;
-    for (auto &input : inputs) {
-      if (stopped) throw Error("cancelled");
-      auto p = input.page;
+    auto compress = [&](const InputPage &input, Page &p, Bytes &payload) {
+      p = input.page;
       const auto &pol = policy(encodingHeader, p.attribute);
-      Bytes payload=compressPage(p.spec,pol.codec,pol.model,input.data.data(),input.data.size(),options.entropySearch);
+      payload=compressPage(p.spec,pol.codec,pol.model,input.data.data(),input.data.size(),options.entropySearch);
       p.size = payload.size();
       p.crc = crc32(payload.data(), payload.size());
       if (options.verify &&
           decodePage(encodingHeader, p, payload.data(), payload.size()) != input.data)
         throw Error("VGS page verification failed");
-      d.pages.push_back(std::move(p));
-      payloads.push_back(std::move(payload));
+    };
+    for (auto &input : inputs) {
+      if (stopped) throw Error("cancelled");
+      d.pages.emplace_back();
+      payloads.emplace_back();
+      compress(input, d.pages.back(), payloads.back());
     }
-    auto dir = directory(d);
-    uint64_t at = aligned(dir.b.size());
-    for (auto &p : d.pages) {
-      p.offset = at;
-      at = aligned(add(at, p.size));
-    }
-    dir = directory(d);
+    W dir;
+    auto layout = [&]() {
+      dir = directory(d);
+      uint64_t at = aligned(dir.b.size());
+      for (auto &p : d.pages) {
+        p.offset = at;
+        at = aligned(add(at, p.size));
+      }
+      dir = directory(d);
+    };
+    layout();
     auto c = sourceChunk.entry;
     // A starting box that certainly contains the chunk: the position quantisation
     // range, which is a scalar and so the same on every axis. The real extent is
@@ -1344,15 +1638,19 @@ static Bytes encodeSource(Source src, const uint8_t *mint, const EncodeOptions &
       }
     }
     W chunkBytes;
-    c.offset = 0;
-    c.directoryDigest = digest(dir.b.data(), dir.b.size());
-    chunkBytes.bytes(dir.b);
-    for (size_t pi = 0; pi < payloads.size(); ++pi) {
-      while (chunkBytes.b.size() < d.pages[pi].offset)
-        chunkBytes.b.push_back(0);
-      chunkBytes.bytes(payloads[pi]);
-    }
-    c.size = chunkBytes.b.size();
+    auto assemble = [&](ChunkEntry &entry) {
+      chunkBytes.b.clear();
+      entry.offset = 0;
+      entry.directoryDigest = digest(dir.b.data(), dir.b.size());
+      chunkBytes.bytes(dir.b);
+      for (size_t pi = 0; pi < payloads.size(); ++pi) {
+        while (chunkBytes.b.size() < d.pages[pi].offset)
+          chunkBytes.b.push_back(0);
+        chunkBytes.bytes(payloads[pi]);
+      }
+      entry.size = chunkBytes.b.size();
+    };
+    assemble(c);
     Header localHeader=encodingHeader;localHeader.chunks={c};
     // What a player does with this box is fit things to it: culling, and the shadow
     // map of a directional light. The quantisation cube is several times the size of
@@ -1362,7 +1660,30 @@ static Bytes encodeSource(Source src, const uint8_t *mint, const EncodeOptions &
     // are all at sample points and this is exact, not an estimate. Only live splats
     // count - a dead one's stored position is not on screen.
     if (stopped) throw Error("cancelled");
-    tighten(localHeader, 0, chunkBytes.b.data(),chunkBytes.b.size());
+    tighten(localHeader, 0, chunkBytes.b.data(),chunkBytes.b.size(), &clusterPlan);
+    if (!clusterPlan.sizes.empty()) {
+      // The clusters' boxes, measured by that same decoding, replace the empty ones
+      // their pages were written with; nothing else in the chunk changes.
+      storeClusters(sourceChunk, mint, clusterPlan);
+      SourceChunk only;
+      only.entry = sourceChunk.entry;
+      only.groups = sourceChunk.groups;
+      for (const auto &a : sourceChunk.arrays)
+        if (a.attribute == ClusterBoxes)
+          only.arrays.push_back(a);
+      auto fresh = pages(only, mint, options.pageRows, encodingHeader.shDegree);
+      size_t next = 0;
+      for (size_t pi = 0; pi < inputs.size(); ++pi)
+        if (inputs[pi].page.attribute == ClusterBoxes) {
+          if (next >= fresh.size() || fresh[next].page.group != inputs[pi].page.group ||
+              fresh[next].page.firstRow != inputs[pi].page.firstRow)
+            throw Error("VGS cluster pages changed shape");
+          inputs[pi] = std::move(fresh[next++]);
+          compress(inputs[pi], d.pages[pi], payloads[pi]);
+        }
+      layout();
+      assemble(localHeader.chunks[0]);
+    }
     return EncodedChunk{localHeader.chunks[0],std::move(chunkBytes.b)};
   },[&](size_t ci,EncodedChunk chunk) {
     while ((outputBase + out.b.size()) % 16) out.b.push_back(0);
@@ -1590,7 +1911,7 @@ void verifyMint(const uint8_t *coded, size_t size, const uint8_t *mint,
     auto matches = [&](const SourceChunk &source) {
       auto expected = pages(source, mint, h.pageRows, h.shDegree, splitTemporalSh);
       if (d.pages.size() != expected.size())
-        throw Error("VGS page count mismatch");
+        return false;
       for (size_t pi = 0; pi < decoded.size(); ++pi) {
         const auto &p = decoded[pi];
         auto it = std::find_if(
@@ -1603,12 +1924,33 @@ void verifyMint(const uint8_t *coded, size_t size, const uint8_t *mint,
         W sa, sb;
         writeSpec(sa, p.spec);
         writeSpec(sb, it->page.spec);
-        if (sa.b != sb.b || logical[pi] != it->data)
+        if (sa.b != sb.b || logical[pi].size() != it->data.size())
+          return false;
+        if (p.attribute == ClusterBoxes) {
+          // The boxes were measured from the written chunk: only the counts are the source's.
+          for (size_t at = 0; at < logical[pi].size(); at += ClusterWords * 4)
+            if (std::memcmp(logical[pi].data() + at, it->data.data() + at, 4))
+              return false;
+        } else if (logical[pi] != it->data)
           return false;
       }
       return true;
     };
-    if (!matches(spatialOrder(src.chunks[ci], mint)) && !matches(src.chunks[ci]))
+    // The cluster size the file was written with is not stored: the largest cluster
+    // names it, or the default.
+    uint32_t largest = 0;
+    for (size_t pi = 0; pi < decoded.size(); ++pi)
+      if (decoded[pi].attribute == ClusterBoxes)
+        for (auto n : detail::clusterSizes(logical[pi].data(), logical[pi].size()))
+          largest = std::max(largest, n);
+    uint32_t power = 16;
+    while (power < largest && power < 1024)
+      power *= 2;
+    bool found = false;
+    for (bool reorder : {true, false})
+      for (uint32_t records : {256u, power, std::max(16u, std::min(1024u, largest))})
+        found = found || matches(spatialOrder(src.chunks[ci], mint, records, reorder));
+    if (!found)
       throw Error("VGS logical attribute mismatch");
   }
 }

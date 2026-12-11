@@ -91,6 +91,7 @@ SHADER_TYPES = ["FCullClustersCS", "FInverseToneCurvePostBlendPS", "FHardwareRas
 
 RENAMES = [
     (r'GAUSSIANSPLATSCENEVIEWEXTENSION_API', 'VGSSPLATRENDERER_API'),
+    (r'\bGAUSSIANSPLAT_API\b', 'VGSSPLATRENDERER_API'),  # 5.9 final: the log category
     (r'GaussianSplatSceneViewExtension', 'VGSSplatRenderer'),
     (r'/Plugin/GaussianSplat/Private/', '/Plugin/VGS/Private/SplatRenderer/'),
     (r'/Plugin/GaussianSplat/Public/', '/Plugin/VGS/Private/SplatRenderer/'),

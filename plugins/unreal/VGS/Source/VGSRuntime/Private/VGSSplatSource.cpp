@@ -2,6 +2,7 @@
 #include "VGSPackedShader.h"
 #include "VGSPlayer.h"
 #include "VGSStats.h"
+#include "VGSSplatCluster.h" // VGSSplatRenderer
 
 #include "GlobalShader.h"
 #include "PrimitiveSceneProxy.h"
@@ -48,15 +49,16 @@ void FVGSSplatSource::SetGpuFrame_RenderThread(FVGSGpuFrameRef Frame)
 void FVGSSplatSource::SetLayout(uint32 NumSplats, int32 SHDegree, uint32 Stride, bool bQuantized, const vgsunreal::Quantization* Quantization)
 {
 	Proxy.NumSplats = NumSplats;
-	Proxy.NumLOD0Splats = 0; // no levels of detail: every splat is level 0
+	// No levels of detail: every splat is level 0.
+	Proxy.LODSplatCounts = { NumSplats };
+	Proxy.FinestLODLevel = 0;
+	Proxy.FinestResidentSplatOffset = 0;
 	Proxy.SHDegree = SHDegree;
 	Proxy.GpuDataStride = Stride;
 	Proxy.BufferFormat = bQuantized ? 1u : 0u;
 	if (bQuantized && Quantization)
 	{
-		const vgsunreal::Quantization& Q = *Quantization;
-		Proxy.PositionScale = FVector3f(Q.positionScale[0], Q.positionScale[1], Q.positionScale[2]);
-		Proxy.PositionBias = FVector3f(Q.positionBias[0], Q.positionBias[1], Q.positionBias[2]);
+		const vgsunreal::Quantization& Q = *Quantization; // positions: their clusters' boxes
 		Proxy.ScaleScale = FVector3f(Q.scaleScale[0], Q.scaleScale[1], Q.scaleScale[2]);
 		Proxy.ScaleBias = FVector3f(Q.scaleBias[0], Q.scaleBias[1], Q.scaleBias[2]);
 		Proxy.ColorScale = FVector4f(Q.colorScale[0], Q.colorScale[1], Q.colorScale[2], Q.colorScale[3]);
@@ -66,8 +68,8 @@ void FVGSSplatSource::SetLayout(uint32 NumSplats, int32 SHDegree, uint32 Stride,
 	}
 	else
 	{
-		Proxy.PositionScale = Proxy.ScaleScale = Proxy.SHScale = FVector3f::One();
-		Proxy.PositionBias = Proxy.ScaleBias = Proxy.SHBias = FVector3f::Zero();
+		Proxy.ScaleScale = Proxy.SHScale = FVector3f::One();
+		Proxy.ScaleBias = Proxy.SHBias = FVector3f::Zero();
 		Proxy.ColorScale = FVector4f::One();
 		Proxy.ColorBias = FVector4f::Zero();
 	}
@@ -96,6 +98,7 @@ void FVGSSplatSource::UploadChunk_RenderThread(FRDGBuilder& GraphBuilder, const 
 		return GraphBuilder.ConvertToExternalBuffer(Buffer);
 	};
 	const uint64 Splats = C.splats;
+	UploadChunkClusters_RenderThread(GraphBuilder, ChunkRef);
 	ChunkBuffers.bLossy = C.encoding == 3;
 	if (ChunkBuffers.bLossy)
 	{
@@ -125,6 +128,46 @@ void FVGSSplatSource::UploadChunk_RenderThread(FRDGBuilder& GraphBuilder, const 
 	ChunkBuffers.bHasNormals = C.normals != nullptr && C.normal_words >= Splats;
 	ChunkBuffers.Normals = Upload(TEXT("VGS.Normals"), 4, ChunkBuffers.bHasNormals ? C.normals : nullptr, ChunkBuffers.bHasNormals ? C.normal_words : 0, 1);
 	ChunkBuffers.Serial = C.serial;
+}
+
+void FVGSSplatSource::UploadChunkClusters_RenderThread(FRDGBuilder& GraphBuilder, const FVGSPackedChunkRef& ChunkRef)
+{
+	const vgsb_packed_chunk& C = ChunkRef->Get();
+	const uint64 Splats = C.splats;
+	if (C.clusters > 0 && C.cluster_ranges && C.cluster_records && C.clusters <= Splats)
+	{
+		// Written by the encoder (FORMAT.md, Clusters): neighbouring records, so the boxes
+		// stay tight for the whole chunk. Straight from the bridge's arrays, as the chunk's.
+		FRDGBufferRef Records = GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateStructuredDesc(sizeof(uint32), uint32(Splats)), TEXT("VGS.ClusterRecords"));
+		GraphBuilder.QueueBufferUpload(Records, C.cluster_records, Splats * sizeof(uint32), [Keep = ChunkRef](const void*) {});
+		FRDGBufferRef Ranges = GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateStructuredDesc(2 * sizeof(uint32), uint32(C.clusters)), TEXT("VGS.ClusterRanges"));
+		GraphBuilder.QueueBufferUpload(Ranges, C.cluster_ranges, C.clusters * 2 * sizeof(uint32), [Keep = ChunkRef](const void*) {});
+		ChunkBuffers.ClusterRecords = GraphBuilder.ConvertToExternalBuffer(Records);
+		ChunkBuffers.ClusterRanges = GraphBuilder.ConvertToExternalBuffer(Ranges);
+		ChunkBuffers.NumClusters = uint32(C.clusters);
+		ChunkBuffers.bClusterRecords = true;
+		return;
+	}
+
+	// A capture written before clusters: runs of records in their stored order, which the
+	// encoder has long kept spatially sorted, so the runs are compact enough to cull.
+	const uint32 Clusters = uint32(FMath::DivideAndRoundUp<uint64>(FMath::Max<uint64>(Splats, 1), vgsunreal::RecordsPerCluster));
+	TArray<uint32> RangeWords;
+	RangeWords.SetNumUninitialized(int32(Clusters) * 2);
+	for (uint32 K = 0; K < Clusters; ++K)
+	{
+		const uint64 First = uint64(K) * vgsunreal::RecordsPerCluster;
+		RangeWords[K * 2] = uint32(First);
+		RangeWords[K * 2 + 1] = uint32(FMath::Min<uint64>(vgsunreal::RecordsPerCluster, Splats - FMath::Min(Splats, First)));
+	}
+	FRDGBufferRef Ranges = CreateStructuredBuffer(GraphBuilder, TEXT("VGS.ClusterRanges"), 2 * sizeof(uint32), Clusters,
+		RangeWords.GetData(), uint32(RangeWords.Num()) * sizeof(uint32));
+	FRDGBufferRef Records = GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateStructuredDesc(sizeof(uint32), 1), TEXT("VGS.ClusterRecords.Unused"));
+	AddClearUAVPass(GraphBuilder, GraphBuilder.CreateUAV(Records), 0u);
+	ChunkBuffers.ClusterRecords = GraphBuilder.ConvertToExternalBuffer(Records);
+	ChunkBuffers.ClusterRanges = GraphBuilder.ConvertToExternalBuffer(Ranges);
+	ChunkBuffers.NumClusters = Clusters;
+	ChunkBuffers.bClusterRecords = false;
 }
 
 void FVGSSplatSource::Evaluate_RenderThread(FRDGBuilder& GraphBuilder, const FVGSGpuFrameRef& Frame)
@@ -212,61 +255,87 @@ void FVGSSplatSource::Evaluate_RenderThread(FRDGBuilder& GraphBuilder, const FVG
 		T->RWSplatBuffer = GraphBuilder.CreateUAV(Output);
 		T->HasNormals = ChunkBuffers.bHasNormals ? 1u : 0u;
 		T->RWNormalBuffer = NormalUav();
+		T->ClusterRecords = Srv(ChunkBuffers.ClusterRecords);
+		T->HasClusterRecords = ChunkBuffers.bClusterRecords ? 1u : 0u;
 		TShaderMapRef<FVGSTracksEvaluateCS> TracksShader(GetGlobalShaderMap(GMaxRHIFeatureLevel));
 		FComputeShaderUtils::AddPass(GraphBuilder, RDG_EVENT_NAME("VGS.EvaluateTracks %u", NumSplats), TracksShader, T,
 			FComputeShaderUtils::GetGroupCountWrapped(NumSplats, FVGSTracksEvaluateCS::ThreadGroupSize));
-		UploadedSplats = NumSplats;
-		SetLayout(NumSplats, Degree, Stride, false, nullptr);
-		return;
 	}
-
-	FVGSPackedEvaluateCS::FParameters* P = GraphBuilder.AllocParameters<FVGSPackedEvaluateCS::FParameters>();
-	P->SplatA = Srv(ChunkBuffers.SplatA);
-	P->SplatB = Srv(ChunkBuffers.SplatB);
-	P->SplatC = Srv(ChunkBuffers.SplatC);
-	P->ShStatic = Srv(ChunkBuffers.ShStatic);
-	P->ShTemporal = Srv(ChunkBuffers.ShTemporal);
-	P->PositionTerms = Srv(ChunkBuffers.PositionTerms);
-	P->RotationTerms = Srv(ChunkBuffers.RotationTerms);
-	P->PositionSamples = Srv(ChunkBuffers.PositionSamples);
-	P->RotationSamples = Srv(ChunkBuffers.RotationSamples);
-	P->Books = Srv(ChunkBuffers.Books);
-	P->Luts = Srv(ChunkBuffers.Luts);
-	P->Basis = GraphBuilder.CreateSRV(Basis);
-	P->Splats = NumSplats;
-	P->Samples = uint32(C.samples);
-	P->Frame = Frame->Frame;
-	P->GroupCount = uint32(C.group_count);
-	P->ShPlanes = uint32(C.sh_planes);
-	P->ShCoefficients = uint32(Coefficients);
-	P->EntriesStatic = uint32(C.entries_static);
-	P->EntriesTemporal = uint32(C.entries_temporal);
-	P->Sh0Stride = uint32(C.sh0_stride);
-	P->OpacityStride = uint32(C.opacity_stride);
-	P->BooksTemporal = uint32(C.sh_planes) * 3u * uint32(C.entries_static);
-	P->BasisOffset = FIntVector4(C.basis_offset[0], C.basis_offset[1], C.basis_offset[2], C.basis_offset[3]);
-	P->Alpha = Frame->Alpha;
-	P->Normalized = Frame->Normalized;
-	for (int32 G = 0; G < 8; ++G)
+	else
 	{
-		P->GroupA[G] = FVector4f(C.group_a[G * 4], C.group_a[G * 4 + 1], C.group_a[G * 4 + 2], C.group_a[G * 4 + 3]);
-		P->GroupB[G] = FVector4f(C.group_b[G * 4], C.group_b[G * 4 + 1], C.group_b[G * 4 + 2], C.group_b[G * 4 + 3]);
+		FVGSPackedEvaluateCS::FParameters* P = GraphBuilder.AllocParameters<FVGSPackedEvaluateCS::FParameters>();
+		P->SplatA = Srv(ChunkBuffers.SplatA);
+		P->SplatB = Srv(ChunkBuffers.SplatB);
+		P->SplatC = Srv(ChunkBuffers.SplatC);
+		P->ShStatic = Srv(ChunkBuffers.ShStatic);
+		P->ShTemporal = Srv(ChunkBuffers.ShTemporal);
+		P->PositionTerms = Srv(ChunkBuffers.PositionTerms);
+		P->RotationTerms = Srv(ChunkBuffers.RotationTerms);
+		P->PositionSamples = Srv(ChunkBuffers.PositionSamples);
+		P->RotationSamples = Srv(ChunkBuffers.RotationSamples);
+		P->Books = Srv(ChunkBuffers.Books);
+		P->Luts = Srv(ChunkBuffers.Luts);
+		P->Basis = GraphBuilder.CreateSRV(Basis);
+		P->Splats = NumSplats;
+		P->Samples = uint32(C.samples);
+		P->Frame = Frame->Frame;
+		P->GroupCount = uint32(C.group_count);
+		P->ShPlanes = uint32(C.sh_planes);
+		P->ShCoefficients = uint32(Coefficients);
+		P->EntriesStatic = uint32(C.entries_static);
+		P->EntriesTemporal = uint32(C.entries_temporal);
+		P->Sh0Stride = uint32(C.sh0_stride);
+		P->OpacityStride = uint32(C.opacity_stride);
+		P->BooksTemporal = uint32(C.sh_planes) * 3u * uint32(C.entries_static);
+		P->BasisOffset = FIntVector4(C.basis_offset[0], C.basis_offset[1], C.basis_offset[2], C.basis_offset[3]);
+		P->Alpha = Frame->Alpha;
+		P->Normalized = Frame->Normalized;
+		for (int32 G = 0; G < 8; ++G)
+		{
+			P->GroupA[G] = FVector4f(C.group_a[G * 4], C.group_a[G * 4 + 1], C.group_a[G * 4 + 2], C.group_a[G * 4 + 3]);
+			P->GroupB[G] = FVector4f(C.group_b[G * 4], C.group_b[G * 4 + 1], C.group_b[G * 4 + 2], C.group_b[G * 4 + 3]);
+		}
+		P->Gain = Frame->Gain;
+		P->DcOffset = Frame->DcOffset;
+		P->Thinned = Frame->bThinned ? 1u : 0u;
+		P->DensityThreshold = Frame->DensityThreshold;
+		P->DensityExponent = Frame->DensityExponent;
+		P->SplatStride = Stride;
+		P->RWSplatBuffer = GraphBuilder.CreateUAV(Output);
+
+		P->Normals = Srv(ChunkBuffers.Normals);
+		P->HasNormals = ChunkBuffers.bHasNormals ? 1u : 0u;
+		P->RWNormalBuffer = NormalUav();
+		P->ClusterRecords = Srv(ChunkBuffers.ClusterRecords);
+		P->HasClusterRecords = ChunkBuffers.bClusterRecords ? 1u : 0u;
+
+		TShaderMapRef<FVGSPackedEvaluateCS> Shader(GetGlobalShaderMap(GMaxRHIFeatureLevel));
+		FComputeShaderUtils::AddPass(GraphBuilder, RDG_EVENT_NAME("VGS.EvaluatePacked %u", NumSplats), Shader, P,
+			FComputeShaderUtils::GetGroupCountWrapped(NumSplats, FVGSPackedEvaluateCS::ThreadGroupSize));
 	}
-	P->Gain = Frame->Gain;
-	P->DcOffset = Frame->DcOffset;
-	P->Thinned = Frame->bThinned ? 1u : 0u;
-	P->DensityThreshold = Frame->DensityThreshold;
-	P->DensityExponent = Frame->DensityExponent;
-	P->SplatStride = Stride;
-	P->RWSplatBuffer = GraphBuilder.CreateUAV(Output);
 
-	P->Normals = Srv(ChunkBuffers.Normals);
-	P->HasNormals = ChunkBuffers.bHasNormals ? 1u : 0u;
-	P->RWNormalBuffer = NormalUav();
-
-	TShaderMapRef<FVGSPackedEvaluateCS> Shader(GetGlobalShaderMap(GMaxRHIFeatureLevel));
-	FComputeShaderUtils::AddPass(GraphBuilder, RDG_EVENT_NAME("VGS.EvaluatePacked %u", NumSplats), Shader, P,
-		FComputeShaderUtils::GetGroupCountWrapped(NumSplats, FVGSPackedEvaluateCS::ThreadGroupSize));
+	// The renderer's clusters at this instant: each cluster's box around its live splats.
+	const uint32 Clusters = ChunkBuffers.NumClusters;
+	const uint64 ClusterBytes = uint64(FMath::Max(Clusters, 1u)) * sizeof(FVGSSplatCluster);
+	if (!ClusterBuffer.IsValid() || ClusterBuffer->GetSize() < ClusterBytes)
+	{
+		ClusterBuffer = GraphBuilder.ConvertToExternalBuffer(GraphBuilder.CreateBuffer(
+			FRDGBufferDesc::CreateStructuredDesc(sizeof(FVGSSplatCluster), uint32(FMath::DivideAndRoundUp<uint64>(ClusterBytes, sizeof(FVGSSplatCluster)) * 5 / 4 + 1)),
+			TEXT("VGS.Clusters")));
+	}
+	FRDGBufferRef ClusterOutput = GraphBuilder.RegisterExternalBuffer(ClusterBuffer);
+	FVGSClusterBoundsCS::FParameters* B = GraphBuilder.AllocParameters<FVGSClusterBoundsCS::FParameters>();
+	B->ClusterRanges = Srv(ChunkBuffers.ClusterRanges);
+	B->Splats = GraphBuilder.CreateSRV(Output);
+	B->SplatStride = Stride;
+	B->Clusters = Clusters;
+	B->BoundsScale = vgsunreal::SplatBoundsScale;
+	B->RWClusters = GraphBuilder.CreateUAV(ClusterOutput);
+	TShaderMapRef<FVGSClusterBoundsCS> BoundsShader(GetGlobalShaderMap(GMaxRHIFeatureLevel));
+	FComputeShaderUtils::AddPass(GraphBuilder, RDG_EVENT_NAME("VGS.ClusterBounds %u", Clusters), BoundsShader, B,
+		FComputeShaderUtils::GetGroupCountWrapped(int32(Clusters)));
+	NumClusters = Clusters;
+	ClusterBoxBuffer = nullptr; // float records: the shadow passes need no boxes
 
 	UploadedSplats = NumSplats;
 	SetLayout(NumSplats, Degree, Stride, false, nullptr);
@@ -298,6 +367,27 @@ void FVGSSplatSource::Upload_RenderThread(FRDGBuilder& GraphBuilder, const FVGSP
 	// renderer registers it again in the same graph, which RDG resolves to this buffer.
 	SplatBuffer = GraphBuilder.ConvertToExternalBuffer(Buffer);
 	UploadedSplats = Frame->NumSplats;
+
+	// Its clusters, cut on the game thread (PackAndSend); the boxes again for the shadow
+	// passes when the records are quantized, whose positions are relative to them.
+	const int32 Clusters = int32(Frame->Clusters.size());
+	if (!ensure(Clusters > 0))
+	{
+		SplatBuffer = nullptr;
+		UploadedSplats = 0;
+		return;
+	}
+	ClusterBuffer = GraphBuilder.ConvertToExternalBuffer(CreateStructuredBuffer(GraphBuilder, TEXT("VGS.Clusters"),
+		sizeof(vgsunreal::ClusterRecord), uint32(Clusters), Frame->Clusters.data(), uint32(Clusters) * sizeof(vgsunreal::ClusterRecord)));
+	NumClusters = uint32(Clusters);
+	ClusterBoxBuffer = nullptr;
+	if (Frame->bQuantized)
+	{
+		const std::vector<uint32_t> Boxes = vgsunreal::clusterBoxes(Frame->Clusters.data(), Frame->Clusters.size());
+		FRDGBufferRef BoxBuffer = GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateBufferDesc(4 * sizeof(uint32), uint32(Clusters) * 2), TEXT("VGS.ClusterBoxes"));
+		GraphBuilder.QueueBufferUpload(BoxBuffer, Boxes.data(), Boxes.size() * sizeof(uint32)); // copied
+		ClusterBoxBuffer = GraphBuilder.ConvertToExternalBuffer(BoxBuffer);
+	}
 	// A CPU frame after packed ones: the chunk on the GPU is of no more use. Evaluated on
 	// the CPU, a capture is lit by its splats' shortest axes; its normals are not uploaded.
 	ChunkBuffers = FChunkBuffers();
@@ -388,8 +478,24 @@ void FVGSSplatSource::UpdateShadows_RenderThread(FRDGBuilder& GraphBuilder)
 	Parameters.NumSplats = UploadedSplats;
 	Parameters.Stride = Proxy.GpuDataStride;
 	Parameters.BufferFormat = Proxy.BufferFormat;
-	Parameters.PositionScale = Proxy.PositionScale;
-	Parameters.PositionBias = Proxy.PositionBias;
+	// Quantized records' positions are relative to their clusters' boxes (VGSSplatClusterBoxes.ush).
+	if (!ClusterBoxBuffer.IsValid())
+	{
+		if (!ShadowDummyBoxes.IsValid())
+		{
+			FRDGBufferRef Dummy = GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateBufferDesc(4 * sizeof(uint32), 2), TEXT("VGS.ClusterBoxes.Dummy"));
+			AddClearUAVPass(GraphBuilder, GraphBuilder.CreateUAV(Dummy, PF_R32G32B32A32_UINT), 0u);
+			ShadowDummyBoxes = GraphBuilder.ConvertToExternalBuffer(Dummy);
+		}
+		GraphBuilder.UseExternalAccessMode(GraphBuilder.RegisterExternalBuffer(ShadowDummyBoxes), ERHIAccess::SRVMask);
+	}
+	else
+	{
+		GraphBuilder.UseExternalAccessMode(GraphBuilder.RegisterExternalBuffer(ClusterBoxBuffer), ERHIAccess::SRVMask);
+	}
+	const TRefCountPtr<FRDGPooledBuffer>& Boxes = ClusterBoxBuffer.IsValid() ? ClusterBoxBuffer : ShadowDummyBoxes;
+	Parameters.ClusterBoxes = Boxes->GetSRV(RHICmdList, FRHIBufferSRVCreateInfo(PF_R32G32B32A32_UINT));
+	Parameters.NumClusters = ClusterBoxBuffer.IsValid() ? NumClusters : 0u;
 	Parameters.ScaleScale = Proxy.ScaleScale;
 	Parameters.ScaleBias = Proxy.ScaleBias;
 	Parameters.OpacityQuantization = FVector2f(Proxy.ColorScale.W, Proxy.ColorBias.W);
@@ -423,7 +529,7 @@ void FVGSSplatSource::Collect_RenderThread(FRDGBuilder& GraphBuilder, const FSce
 		UpdateShadows_RenderThread(GraphBuilder);
 	}
 
-	if (!State.bVisible || !SplatBuffer.IsValid() || UploadedSplats == 0)
+	if (!State.bVisible || !SplatBuffer.IsValid() || UploadedSplats == 0 || !ClusterBuffer.IsValid() || NumClusters == 0)
 	{
 		return;
 	}
@@ -432,8 +538,9 @@ void FVGSSplatSource::Collect_RenderThread(FRDGBuilder& GraphBuilder, const FSce
 	// harmonics are evaluated in the space they were fitted in (VGSSplatLayout.h).
 	Proxy.SHCoordinateSpace = EVGSSplatCoordinateSpace::LH_FRU;
 	Proxy.GpuBuffer = SplatBuffer;
-	Proxy.ClusterBuffer = nullptr;
-	Proxy.NumClusters = 0;
+	Proxy.ClusterBuffer = ClusterBuffer;
+	Proxy.NumClusters = ClusterBuffer.IsValid() ? NumClusters : 0u;
+	Proxy.ClusterBoxBuffer = ClusterBoxBuffer;
 	Proxy.LocalToWorld = State.LocalToWorld;
 	Proxy.WorldToLocal = State.WorldToLocal;
 	Proxy.LocalBounds = State.LocalBounds;

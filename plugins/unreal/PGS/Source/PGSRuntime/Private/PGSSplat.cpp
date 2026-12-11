@@ -163,7 +163,8 @@ FPGSSplatGpu::FPGSSplatGpu(TSharedPtr<const FPGSSplatData, ESPMode::ThreadSafe> 
 	ParallelFor(Tasks, [&](int32 Task)
 	{
 		const size_t Begin = size_t(Task) * SplatsPerTask;
-		vgsunreal::packQuantized(View, Quantization, Begin, FMath::Min<size_t>(Begin + SplatsPerTask, NumSplats), QuantizedRecords.GetData());
+		vgsunreal::packQuantized(View, Quantization, Begin, FMath::Min<size_t>(Begin + SplatsPerTask, NumSplats), QuantizedRecords.GetData(),
+			reinterpret_cast<const vgsunreal::ClusterRecord*>(Data->Clusters.GetData()), NumClusters);
 	});
 }
 
@@ -224,4 +225,13 @@ void FPGSSplatGpu::Ensure_RenderThread(FRHICommandListBase& RHICmdList)
 		Clusters = MakeBuffer(RHICmdList, FRDGBufferDesc::CreateStructuredDesc(48, NumClusters),
 			Data->Clusters.GetData(), uint32(Data->Clusters.Num()), TEXT("PGS.Clusters"));
 	}
+	// The boxes again for the shadow passes, which read quantized positions without their
+	// cluster (VGSSplatClusterBoxes.ush); two zero words for float records, which need none.
+	const std::vector<uint32_t> Boxes = NumClusters > 0 && bQuantized
+		? vgsunreal::clusterBoxes(reinterpret_cast<const vgsunreal::ClusterRecord*>(Data->Clusters.GetData()), NumClusters)
+		: std::vector<uint32_t>(8, 0u);
+	ClusterBoxes = MakeBuffer(RHICmdList, FRDGBufferDesc::CreateBufferDesc(4 * sizeof(uint32), uint32(Boxes.size() / 4)),
+		Boxes.data(), uint32(Boxes.size() * sizeof(uint32)), TEXT("PGS.ClusterBoxes"));
+	ClusterBoxesSRV = RHICmdList.CreateShaderResourceView(ClusterBoxes->GetRHI(),
+		FRHIViewDesc::CreateBufferSRV().SetType(FRHIViewDesc::EBufferType::Typed).SetFormat(PF_R32G32B32A32_UINT));
 }

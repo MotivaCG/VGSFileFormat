@@ -92,6 +92,15 @@ target_link_libraries(vgs_entropy PRIVATE ${VGS_DECODER_LINK})
 vgs_apply_settings(vgs_entropy)
 add_test(NAME entropy_search COMMAND vgs_entropy)
 
+# Clusters on any capture written since they were added: vgs_clusters <capture.vgs>.
+add_executable(vgs_clusters clusters.cpp)
+target_link_libraries(vgs_clusters PRIVATE ${VGS_DECODER_LINK})
+vgs_apply_settings(vgs_clusters)
+if(EXISTS "${VGS_TEST_CAPTURE}")
+  add_test(NAME clusters_lossy_capture COMMAND vgs_clusters ${CMAKE_CURRENT_BINARY_DIR}/lossy_capture.vgs 3)
+  set_tests_properties(clusters_lossy_capture PROPERTIES FIXTURES_REQUIRED lossy)
+endif()
+
 add_executable(vgs_motion motion.cpp)
 target_include_directories(vgs_motion PRIVATE ${VGS_CORE_INCLUDE_DIRS})
 target_link_libraries(vgs_motion PRIVATE ${VGS_DECODER_LINK})
@@ -195,6 +204,8 @@ add_test(NAME lossy COMMAND vgs_lossy ${VGS_TEST_MINT} ${CMAKE_CURRENT_BINARY_DI
 
 add_test(NAME tamper COMMAND vgs_tamper ${fixture})
 set_tests_properties(tamper PROPERTIES FIXTURES_REQUIRED capture)
+add_test(NAME clusters COMMAND vgs_clusters ${fixture})
+set_tests_properties(clusters PROPERTIES FIXTURES_REQUIRED capture)
 
 # The tools are part of the delivery, so they are run rather than only built: a sample
 # that does not survive its own capture is not a sample anybody should copy from.

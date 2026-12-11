@@ -1,0 +1,28 @@
+// VGS: not Epic's. Quantized records keep their positions relative to their cluster's box
+// (VGSSplatShared.h, GetQuantizedPositionScale); the shadow passes draw records without
+// knowing their cluster, so they look it up. ClusterBoxes (FVGSSplatRenderProxy::ClusterBoxBuffer)
+// holds two uint4 a cluster, the clusters in record order: the box's minimum as float bits
+// and its first record, then its maximum and its record count.
+
+#pragma once
+
+float3 VGSQuantizedPosition(Buffer<uint4> ClusterBoxes, uint NumClusters, uint Splat, float3 Quantized)
+{
+	uint Lo = 0u;
+	uint Hi = max(NumClusters, 1u);
+	while (Hi - Lo > 1u)
+	{
+		const uint Mid = (Lo + Hi) >> 1;
+		if (ClusterBoxes[Mid * 2u].w <= Splat)
+		{
+			Lo = Mid;
+		}
+		else
+		{
+			Hi = Mid;
+		}
+	}
+	const float3 BoxMin = asfloat(ClusterBoxes[Lo * 2u].xyz);
+	const float3 BoxMax = asfloat(ClusterBoxes[Lo * 2u + 1u].xyz);
+	return Quantized * ((BoxMax - BoxMin) / float((1u << 21) - 1u)) + BoxMin;
+}

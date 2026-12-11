@@ -1,6 +1,7 @@
-// VGS: a copy of Epic's GaussianSplat renderer (UE 5.9.0, CL 60351404), renamed by plugins/unreal/tools/copy_epic_splat_renderer.py.
+// VGS: a copy of Epic's GaussianSplat renderer (UE 5.9.0, CL 61469031), renamed by plugins/unreal/tools/copy_epic_splat_renderer.py.
 // What VGS changed is marked "VGS CHANGE"; see plugins/unreal/EPIC_RENDERER_COPY.md.
 // Copyright Epic Games, Inc. All Rights Reserved.
+// Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #pragma once
 #include "VGSSplatLightShadow.h"
@@ -14,6 +15,8 @@ class FRHIGPUBufferReadback;
 class FVGSSplatViewExtension;
 struct FScreenPassRenderTarget;
 class FPostOpaqueRenderParameters;
+class FSceneInterface;
+struct FVGSSplatRenderItem;
 namespace VGSSplat { struct FLitTargets; } // VGS CHANGE
 
 #define UE_API VGSSPLATRENDERER_API
@@ -65,6 +68,13 @@ public:
 #if WITH_DEV_AUTOMATION_TESTS
 	virtual void PrePostProcessPass_RenderThread(FRDGBuilder& GraphBuilder, const FSceneView& View, const FPostProcessingInputs& Inputs) override;
 #endif
+	// Place before default Post-Process Scene View Extensions, so that extensions such as Color Correct Regions can modify the result
+	virtual int32 GetPriority() const override { return 1; }
+
+	// VGS CHANGE: the renderer drawing for another plugin's (SplatRendererShare.h): the
+	// unlit proxies this one's sources show in View, and the extension drawing a scene.
+	void CollectForLeader(FRDGBuilder& GraphBuilder, const FSceneView& View, TArray<TPair<const void*, FRHITexture*>>& OutItems);
+	static TSharedPtr<FVGSSplatViewExtension> FindForScene_RenderThread(const FSceneInterface* Scene);
 
 	// VGS CHANGE: no RegisterComponent / UnregisterComponent; only external sources are drawn.
 	void AddExternalProxySource(FOnCollectVGSSplatProxies::FDelegate&& InSource, FOnPrepareVGSSplatSources::FDelegate&& InPrepare = FOnPrepareVGSSplatSources::FDelegate());
@@ -75,6 +85,8 @@ protected:
 	FScreenPassTexture PostProcessPass_RenderThread(FRDGBuilder& GraphBuilder, const FSceneView& View, const FPostProcessMaterialInputs& InOutInputs);
 	// VGS CHANGE: with LitTargets, only the proxies drawn lit, into the GBuffer; without, the rest.
 	void Render(FRDGBuilder& GraphBuilder, const FSceneView& View, const FScreenPassRenderTarget& Output, FRDGTexture* SceneDepthTexture, FRDGTexture* SceneVelocityTexture, const VGSSplat::FLitTargets* LitTargets = nullptr);
+	// VGS CHANGE: what Render draws, lit or not, with each proxy's inverse tone curve LUT.
+	void GatherItems(FRDGBuilder& GraphBuilder, const FSceneView& View, bool bLit, TArray<FVGSSplatRenderItem>& OutItems);
 
 private:
  void BlendAfterOpaque(FPostOpaqueRenderParameters& Parameters);

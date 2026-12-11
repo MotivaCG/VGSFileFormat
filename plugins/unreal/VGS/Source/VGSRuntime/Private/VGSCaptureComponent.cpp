@@ -628,6 +628,26 @@ void UVGSCaptureComponent::PackAndSend(const vgsb_frame& Frame)
 	};
 	uint8* Destination = Packed->Bytes.GetData();
 
+	// The renderer's clusters: runs of the frame's records, which come in the capture's
+	// stored order (spatially sorted), each task cutting its own span.
+	static_assert(SplatsPerTask % vgsunreal::RecordsPerCluster == 0, "a task's span is whole clusters");
+	Packed->Clusters.resize(FMath::DivideAndRoundUp<size_t>(View.count, vgsunreal::RecordsPerCluster));
+	ParallelFor(Tasks, [&](int32 Task)
+	{
+		size_t Begin, End;
+		Span(Task, Begin, End);
+		vgsunreal::FrameView Part = View;
+		Part.count = End - Begin;
+		Part.positions = View.positions + Begin * 3;
+		Part.scales = View.scales + Begin * 3;
+		std::vector<vgsunreal::ClusterRecord> Cut = vgsunreal::sequentialClusters(Part);
+		for (size_t K = 0; K < Cut.size(); ++K)
+		{
+			Cut[K].splatOffset += uint32(Begin);
+			Packed->Clusters[Begin / vgsunreal::RecordsPerCluster + K] = Cut[K];
+		}
+	});
+
 	if (bQuantized)
 	{
 		TArray<vgsunreal::Ranges> Ranges;
@@ -649,7 +669,7 @@ void UVGSCaptureComponent::PackAndSend(const vgsb_frame& Frame)
 		{
 			size_t Begin, End;
 			Span(Task, Begin, End);
-			vgsunreal::packQuantized(View, Q, Begin, End, Destination);
+			vgsunreal::packQuantized(View, Q, Begin, End, Destination, Packed->Clusters.data(), Packed->Clusters.size());
 		});
 	}
 	else

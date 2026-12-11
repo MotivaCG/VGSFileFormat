@@ -15,9 +15,9 @@ BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FVGSSplatShadowParameters, VGSSPLATRENDERER
 	SHADER_PARAMETER_SRV(ByteAddressBuffer, Splats)
 	SHADER_PARAMETER_SRV(StructuredBuffer<uint>, Normals) // the renderer's normal words; a dummy when HasNormals is 0
 	SHADER_PARAMETER(FMatrix44f, FileToComponent) // the asset's axes and units to the component's (row vectors)
-	SHADER_PARAMETER(FVector3f, PositionScale) // the quantized layout's, as the renderer's proxy has them
+	SHADER_PARAMETER_SRV(Buffer<uint4>, ClusterBoxes) // the quantized layout's clusters, FVGSSplatRenderProxy::ClusterBoxBuffer
+	SHADER_PARAMETER(uint32, NumClusters)
 	SHADER_PARAMETER(uint32, NumSplats)
-	SHADER_PARAMETER(FVector3f, PositionBias)
 	SHADER_PARAMETER(uint32, Stride)
 	SHADER_PARAMETER(FVector3f, ScaleScale)
 	SHADER_PARAMETER(uint32, BufferFormat) // 0 float records, 1 quantized
