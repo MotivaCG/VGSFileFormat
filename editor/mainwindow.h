@@ -14,6 +14,7 @@
 #include "project.h"
 #include "filehistory.h"
 #include "presetstore.h"
+#include "sessionrecovery.h"
 #include <QElapsedTimer>
 #include <QImage>
 #include <QJsonArray>
@@ -97,11 +98,12 @@ public:
     void benchmarkPlayback(const QString &path,const QString &output);
     // Autosave: every two minutes while there are unsaved changes, a copy of the project in a
     // file of this session's own, removed once the project is saved, replaced or closed
-    // without saving. A copy still there at start-up is from a session that ended unexpectedly.
+    // without saving. A copy still there at start-up is from a session that ended unexpectedly
+    // (SessionRecovery: the policy, shared with the PGS editor).
     void autosaveNow();
-    QString autosaveFile() const;
-    void setAutosaveDirectory(const QString &directory) { autosaveDirectory_ = directory; }
-    // Offers the newest copy another session left, once; recover() opens one as unsaved changes
+    QString autosaveFile() const { return recovery_.file(); }
+    void setAutosaveDirectory(const QString &directory) { recovery_.setDirectory(directory); }
+    // Asks once about every copy other sessions left; recover() opens one as unsaved changes
     // to the project it came from.
     void offerRecovery();
     bool recover(const QString &autosave);
@@ -230,7 +232,8 @@ private:
     QThread thread_;
     CaptureWorker *worker_;
     QTimer playback_, autosave_;
-    QString autosaveDirectory_, recoveredProject_, recoveryFile_;
+    SessionRecovery recovery_{QString(), QStringLiteral(".vgsproj")};
+    QString recoveredProject_, recoveryFile_;
     bool recovering_ = false;
     void discardAutosave();
     QElapsedTimer clock_;

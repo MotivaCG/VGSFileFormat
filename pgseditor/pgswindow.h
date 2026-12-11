@@ -10,6 +10,7 @@
 #include "pgscapture.h"
 #include "pgsexport.h"
 #include "pgsproject.h"
+#include "sessionrecovery.h"
 #include <QElapsedTimer>
 #include <QMainWindow>
 #include <map>
@@ -49,6 +50,16 @@ public:
     bool openPly(const QString &path);
     bool openProject(const QString &path);
     bool saveProject(const QString &path);
+    // Autosave, as the VGS editor's (SessionRecovery): every two minutes while there are unsaved
+    // changes to the project, a copy of it, removed once it is saved, replaced or closed. Mesh
+    // sculpting not yet saved is not in it: the mesh files are written only by saving.
+    void autosaveNow();
+    QString autosaveFile() const { return recovery_.file(); }
+    void setAutosaveDirectory(const QString &directory) { recovery_.setDirectory(directory); }
+    // Asks once about every copy other sessions left; recover() opens one as unsaved changes
+    // to the project it came from.
+    void offerRecovery();
+    bool recover(const QString &copy);
     // The capture's normals by our method, replacing the PLY's (on this thread).
     void estimateNormals();
     // The fine estimate on another thread, the window waiting with a progress dialog.
@@ -180,6 +191,9 @@ private:
     PgsProject project_;
     QString projectPath_;
     bool modified_ = false;
+    SessionRecovery recovery_{QString(), QStringLiteral(".pgsproj")};
+    QTimer *autosave_ = nullptr;
+    bool recovering_ = false; // opening a copy: not a project to remember
     int selected_ = -1;
     Gs2Mesh *gs2mesh_;
     QStringList meshLog_;

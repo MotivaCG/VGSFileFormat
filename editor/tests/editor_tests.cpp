@@ -17,6 +17,8 @@
 #include "pruning.h"
 #include "displayscaling.h"
 #include "loopmorph.h"
+#include "sessionrecovery.h"
+#include <QLockFile>
 #include <QFile>
 #include <QJsonDocument>
 #include <QJsonArray>
@@ -49,6 +51,39 @@ size_t nearestSplat(const loopmorph::Cloud &c,size_t count,QVector3D to) {
 class EditorTests : public QObject {
     Q_OBJECT
 private slots:
+    void sessionRecoveryOffersEachEndedSessionOnce() {
+        QTemporaryDir dir;QVERIFY(dir.isValid());const QString d=dir.filePath("autosave");QDir().mkpath(d);
+        auto leave=[&](const QString &name,const QString &project,int daysAgo) {
+            QFile copy(d+"/"+name);QVERIFY(copy.open(QIODevice::WriteOnly));copy.write("{}");copy.close();
+            QFile about(d+"/"+name+".json");QVERIFY(about.open(QIODevice::WriteOnly));
+            about.write(QJsonDocument(QJsonObject{{"project",project},{"asset","C:/captures/"+project+".vgs"},
+                {"saved",QDateTime::currentDateTime().addDays(-daysAgo).addSecs(-60).toString(Qt::ISODate)}}).toJson());
+        };
+        // Copies of three sessions that ended: one from an editor before locks, one whose lock
+        // its crashed process left, one too old; and one of a session still running.
+        leave("recovery-11.vgsproj","old",3);leave("recovery-12-1.vgsproj","crashed",1);leave("recovery-13.vgsproj","ancient",SessionRecovery::MaxAgeDays+1);
+        {QFile lock(d+"/recovery-12-1.vgsproj.lock");QVERIFY(lock.open(QIODevice::WriteOnly));lock.write("999999\nVGS Editor\n\n");}
+        SessionRecovery running(d,".vgsproj");QVERIFY(running.write("{}","D:/running.vgsproj","C:/running.vgs"));QVERIFY(running.hasCopy());
+        SessionRecovery recovery(d,".vgsproj");
+        auto copies=recovery.orphans();
+        QCOMPARE(copies.size(),2);QCOMPARE(copies[0].project,QString("crashed"));QCOMPARE(copies[1].project,QString("old"));
+        QCOMPARE(copies[1].source,QString("C:/captures/old.vgs"));
+        QVERIFY(!QFileInfo::exists(d+"/recovery-13.vgsproj"));QVERIFY(QFileInfo::exists(running.file()));
+        // Not now keeps them all; Discard all removes every one; the running session's stays.
+        QVERIFY(!SessionRecovery::settle(SessionRecovery::Answer::NotNow,copies,0));QCOMPARE(recovery.orphans().size(),2);
+        QVERIFY(!SessionRecovery::settle(SessionRecovery::Answer::DiscardAll,copies,0));QVERIFY(recovery.orphans().isEmpty());
+        QVERIFY(QFileInfo::exists(running.file()));
+        // Recover: the chosen one, the others gone.
+        leave("recovery-21.vgsproj","a",2);leave("recovery-22.vgsproj","b",1);copies=recovery.orphans();QCOMPARE(copies.size(),2);
+        const auto chosen=SessionRecovery::settle(SessionRecovery::Answer::Recover,copies,1);
+        QVERIFY(chosen);QCOMPARE(chosen->project,QString("a"));QVERIFY(QFileInfo::exists(chosen->file));
+        QVERIFY(!QFileInfo::exists(d+"/recovery-22.vgsproj"));
+        // One that cannot be opened is set aside: never offered again.
+        SessionRecovery::setAside(chosen->file);QVERIFY(recovery.orphans().isEmpty());QVERIFY(QFileInfo::exists(d+"/unrecovery-21.vgsproj"));
+        // Closing removes a session's copy and its lock; then it is nobody's to offer.
+        const QString runningFile=running.file();running.discard();
+        QVERIFY(!QFileInfo::exists(runningFile));QVERIFY(!QFileInfo::exists(runningFile+".lock"));QVERIFY(recovery.orphans().isEmpty());
+    }
     void previewCacheDependenciesFollowTheProcessingStages() {
         Project project;project.modifiers.clear();project.in=0;project.out=1;
         Modifier crop;crop.type=ModifierType::Crop;crop.crop.enabled=true;

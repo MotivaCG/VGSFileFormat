@@ -7,6 +7,7 @@
 #include "pgsversion.h"
 #include "pgswindow.h"
 #include "gs2meshrunner.h"
+#include <QTimer>
 #include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -39,5 +40,6 @@ int main(int argc, char *argv[]) {
     EditorTheme::install();
     PgsWindow window; window.showMaximized();
     if (app.arguments().size() > 1) window.openFile(app.arguments().at(1));
+    else QTimer::singleShot(0,&window,[&] { window.offerRecovery(); }); // what a session that ended unexpectedly left
     return app.exec();
 }

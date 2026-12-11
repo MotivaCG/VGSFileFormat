@@ -472,7 +472,7 @@ MainWindow::MainWindow(QWidget *parent,const QString &presetDirectory,const QStr
         if (project_.captureSettings.title.isEmpty()) project_.captureSettings.title = info.title;
         projectPath_ = pendingProjectPath_;
         const bool recovered=recovering_;
-        if (recovering_) {projectPath_=recoveredProject_;recovering_=false;QFile::remove(recoveryFile_);QFile::remove(recoveryFile_+".json");}
+        if (recovering_) {projectPath_=recoveredProject_;recovering_=false;SessionRecovery::remove(recoveryFile_);}
         discardAutosave();
         history_.remember(projectPath_.isEmpty() ? info.path : projectPath_); updateRecentMenu();
         const double last = double(info.frames-1)/info.fps;
@@ -552,7 +552,10 @@ MainWindow::MainWindow(QWidget *parent,const QString &presetDirectory,const QStr
         const bool remote=opening ? openingRemote_ : decodeRemote_;
         if (opening) {
             if (gen != openingGeneration_ || request!=openingRequest_) return;
-            loadingOverlay_->stop();recovering_=false;
+            loadingOverlay_->stop();
+            // A copy that cannot be opened is not offered again.
+            if (recovering_) SessionRecovery::setAside(recoveryFile_);
+            recovering_=false;
             loading_ = false; pendingProject_.reset(); pendingProjectPath_.clear();
         } else {
             if (gen != generation_ || std::none_of(requests_.begin(),requests_.end(),[&](const Request &r) {return r.id==request;})) return;
@@ -588,7 +591,7 @@ MainWindow::MainWindow(QWidget *parent,const QString &presetDirectory,const QStr
         if (finished) {play(false);return;}
         scheduleAhead();
     });
-    autosaveDirectory_=QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)+"/autosave";
+    recovery_.setDirectory(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)+"/autosave");
     autosave_.setInterval(2*60*1000);connect(&autosave_,&QTimer::timeout,this,&MainWindow::autosaveNow);autosave_.start();
     thread_.start(); syncUi(); title();
     restoreGeometry(settings_.value("geometry").toByteArray());
@@ -1715,36 +1718,24 @@ void MainWindow::syncUi() {
 void MainWindow::title() {
     setWindowTitle(tr("%1[*] — VGS Editor %2").arg(projectPath_.isEmpty() ? tr("Untitled project") : QFileInfo(projectPath_).fileName(),QStringLiteral(VERSION_NAME)));
 }
-QString MainWindow::autosaveFile() const {return autosaveDirectory_+QStringLiteral("/recovery-%1.vgsproj").arg(QCoreApplication::applicationPid());}
 void MainWindow::autosaveNow() {
-    if (!loaded_ || loading_ || !isWindowModified() || autosaveDirectory_.isEmpty()) return;
+    if (!loaded_ || loading_ || !isWindowModified() || recovery_.directory().isEmpty()) return;
     if (!project_.plySequence.empty() && project_.plySequence.chunks.isEmpty()) return;
-    QDir().mkpath(autosaveDirectory_);project_.camera=viewport_->camera();QString error;
-    if (!project_.write(autosaveFile(),&error)) {statusBar()->showMessage(tr("Autosave failed: %1").arg(error),5000);return;}
-    QFile about(autosaveFile()+".json");
-    if (about.open(QIODevice::WriteOnly)) about.write(QJsonDocument(QJsonObject{{"project",projectPath_},{"asset",project_.asset},{"saved",QDateTime::currentDateTime().toString(Qt::ISODate)}}).toJson());
+    project_.camera=viewport_->camera();QString error;
+    // Paths in it are relative to the copy, as a project's are to its file.
+    if (!recovery_.write(QJsonDocument(project_.json(recovery_.file())).toJson(),projectPath_,project_.asset,&error))
+        statusBar()->showMessage(tr("Autosave failed: %1").arg(error),5000);
 }
-void MainWindow::discardAutosave() {QFile::remove(autosaveFile());QFile::remove(autosaveFile()+".json");}
+void MainWindow::discardAutosave() {recovery_.discard();}
 void MainWindow::offerRecovery() {
-    QDir directory(autosaveDirectory_);
-    auto copies=directory.entryInfoList({"recovery-*.vgsproj"},QDir::Files,QDir::Time);
-    copies.erase(std::remove_if(copies.begin(),copies.end(),[&](const QFileInfo &f) {return f.absoluteFilePath()==QFileInfo(autosaveFile()).absoluteFilePath();}),copies.end());
-    if (copies.isEmpty()) return;
-    const QString copy=copies.front().absoluteFilePath();QFile aboutFile(copy+".json");QJsonObject about;
-    if (aboutFile.open(QIODevice::ReadOnly)) about=QJsonDocument::fromJson(aboutFile.readAll()).object();aboutFile.close();
-    const QString what=!about["project"].toString().isEmpty() ? QFileInfo(about["project"].toString()).fileName() : QFileInfo(about["asset"].toString()).fileName();
-    const QString when=QDateTime::fromString(about["saved"].toString(),Qt::ISODate).toString(QLocale().dateTimeFormat(QLocale::ShortFormat));
-    const auto answer=QMessageBox::question(this,tr("Recover unsaved changes"),tr("VGS Editor closed without saving %1. A copy was kept at %2.\n\nRecover it?").arg(what.isEmpty() ? tr("a project") : what,when),
-                                            QMessageBox::Yes|QMessageBox::No,QMessageBox::Yes);
-    if (answer==QMessageBox::Yes) recover(copy);
-    else {QFile::remove(copy);QFile::remove(copy+".json");}
+    if (const auto copy=recovery_.ask(this,tr("VGS Editor"))) recover(copy->file);
 }
 bool MainWindow::recover(const QString &autosave) {
     if (loading_ || !QFileInfo::exists(autosave)) return false;
     QFile aboutFile(autosave+".json");QJsonObject about;if (aboutFile.open(QIODevice::ReadOnly)) about=QJsonDocument::fromJson(aboutFile.readAll()).object();
     recoveredProject_=about["project"].toString();recoveryFile_=QFileInfo(autosave).absoluteFilePath();recovering_=true;
     openPath(recoveryFile_);
-    if (!loading_) {recovering_=false;return false;}
+    if (!loading_) {recovering_=false;SessionRecovery::setAside(recoveryFile_);return false;}
     return true;
 }
 void MainWindow::dirty() { if (loaded_) { setWindowModified(true); recordUndo(); } }

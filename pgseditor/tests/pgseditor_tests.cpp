@@ -164,6 +164,7 @@ private slots:
     void zeroNormalsAreNoNormals();
     void normalsPointOutwards();
     void projectRoundTripsWithRelativePaths();
+    void unsavedChangesAreRecovered();
     void lightAnglesRoundTrip();
     void findsAndChecksColmap();
     void objToGlb();
@@ -217,6 +218,33 @@ void PgsEditorTests::zeroNormalsAreNoNormals() {
     QVERIFY(c.frame.normal.empty());QCOMPARE(c.normals,NormalsSource::None);
     const auto withNormals=PgsCapture::load(writeSphere(dir_.path(),"normals.ply",300,true));
     QCOMPARE(withNormals.normals,NormalsSource::File);QCOMPARE(withNormals.frame.normal.size(),size_t(900));
+}
+void PgsEditorTests::unsavedChangesAreRecovered() {
+    const QString autosaves=dir_.filePath("autosave");
+    const QString ply=writeSphere(dir_.path(),"recover.ply",2000,true);
+    {
+        PgsWindow window;window.setAutosaveDirectory(autosaves);window.show();QVERIFY(QTest::qWaitForWindowExposed(&window));
+        QVERIFY(window.openPly(ply));
+        // Nothing to keep until something changes.
+        window.autosaveNow();QVERIFY(!QFileInfo::exists(window.autosaveFile()));
+        window.setSelfIllumination(0.4f);window.autosaveNow();
+        const QString copy=window.autosaveFile();QVERIFY(QFileInfo::exists(copy));QVERIFY(QFileInfo::exists(copy+".json"));
+        // As a session that ended without closing would leave it.
+        QFile::copy(copy,autosaves+"/recovery-0.pgsproj");QFile::copy(copy+".json",autosaves+"/recovery-0.pgsproj.json");
+        // Saving removes the session's own copy.
+        QVERIFY(window.saveProject(dir_.filePath("recover.pgsproj")));QVERIFY(!QFileInfo::exists(copy));
+    }
+    PgsWindow window;window.setAutosaveDirectory(autosaves);window.show();QVERIFY(QTest::qWaitForWindowExposed(&window));
+    QVERIFY(window.recover(autosaves+"/recovery-0.pgsproj"));
+    QCOMPARE(window.project().selfIllumination,0.4f);QCOMPARE(window.project().ply,QFileInfo(ply).absoluteFilePath());
+    QVERIFY(window.windowTitle().contains("*"));QVERIFY(!window.windowTitle().contains("recovery"));
+    QVERIFY(!QFileInfo::exists(autosaves+"/recovery-0.pgsproj"));
+    // A copy whose PLY is gone is set aside, not offered again.
+    QFile::copy(dir_.filePath("recover.pgsproj"),autosaves+"/recovery-1.pgsproj");QFile::remove(ply);
+    // It says why, in a message box closed here.
+    QTimer::singleShot(200,&window,[] {if (auto *box=QApplication::activeModalWidget()) box->close();});
+    QVERIFY(!window.recover(autosaves+"/recovery-1.pgsproj"));
+    QVERIFY(!QFileInfo::exists(autosaves+"/recovery-1.pgsproj"));QVERIFY(QFileInfo::exists(autosaves+"/unrecovery-1.pgsproj"));
 }
 void PgsEditorTests::normalsPointOutwards() {
     std::vector<float> truth;vgs::Frame f=sphereFrame(6000,0.5f,{0,1,0},&truth);

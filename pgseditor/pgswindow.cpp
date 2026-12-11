@@ -234,6 +234,8 @@ void PgsWindow::setClockwise(QPushButton *b,bool clockwise) {
 PgsWindow::PgsWindow() : gs2mesh_(new Gs2Mesh(this)), turnTimer_(new QTimer(this)) {
     qRegisterMetaType<FramePtr>();qRegisterMetaType<Transform>();
     setAcceptDrops(true);resize(1440,900);
+    recovery_.setDirectory(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)+"/autosave");
+    autosave_=new QTimer(this);autosave_->setInterval(2*60*1000);connect(autosave_,&QTimer::timeout,this,&PgsWindow::autosaveNow);autosave_->start();
     automation_=new PgsAutomation(this,[this](const QString &method,const QJsonObject &arguments) {return automation(method,arguments);});
     viewport_=new Viewport;viewport_->enableLighting();viewport_->setViewerMode(true);viewport_->setSplatRendering(true);viewport_->setSplatShDegree(-1);
     viewport_->setEmptyHint(tr("Open or drop a 3D Gaussian Splatting .ply\n\nCtrl+O"));
@@ -713,7 +715,7 @@ bool PgsWindow::openPly(const QString &path) {
     project_.lights=PgsLight::defaults((capture_->minimum+capture_->maximum)*0.5f,(capture_->maximum-capture_->minimum).length());
     // The COLMAP beside the PLY, when there is one.
     if (const QString found=suggestColmap(path);!found.isEmpty()) project_.colmap=found;
-    modified_=false;updateRecent(capture_->path);QSettings().setValue("Pgs/LastPly",capture_->path);
+    modified_=false;recovery_.discard();updateRecent(capture_->path);QSettings().setValue("Pgs/LastPly",capture_->path);
     syncTitle();syncCapture();syncPhotos();syncMesh();syncLights();
     if (!how.isEmpty()) statusBar()->showMessage(how,10000);
     return true;
@@ -738,7 +740,8 @@ bool PgsWindow::openProject(const QString &path) {
     if (project_.colmap.isEmpty() && !project_.colmapDeclined) project_.colmap=suggestColmap(project_.ply);
     if (project_.cameraSet) viewport_->setCamera(project_.camera);
     {QSignalBlocker b(selfIllumination_);selfIllumination_->setValue(int(std::lround(project_.selfIllumination*100)));selfValue_->setText(QStringLiteral("%1%").arg(selfIllumination_->value()));}
-    modified_=false;updateRecent(projectPath_);QSettings().setValue("Pgs/LastProject",projectPath_);
+    modified_=false;recovery_.discard();
+    if (!recovering_) {updateRecent(projectPath_);QSettings().setValue("Pgs/LastProject",projectPath_);}
     syncTitle();syncCapture();syncPhotos();syncMesh();syncLights();
     return true;
 }
@@ -749,7 +752,7 @@ bool PgsWindow::saveProject(const QString &path) {
     if (!file.open(QIODevice::WriteOnly) || file.write(QJsonDocument(project_.json(QFileInfo(path).absoluteFilePath())).toJson())<0 || !file.commit()) {
         QMessageBox::warning(this,tr("Save project"),tr("Cannot save %1:\n%2").arg(QDir::toNativeSeparators(path),file.errorString()));return false;
     }
-    projectPath_=QFileInfo(path).absoluteFilePath();modified_=false;updateRecent(projectPath_);QSettings().setValue("Pgs/LastProject",projectPath_);syncTitle();
+    projectPath_=QFileInfo(path).absoluteFilePath();modified_=false;recovery_.discard();updateRecent(projectPath_);QSettings().setValue("Pgs/LastProject",projectPath_);syncTitle();
     statusBar()->showMessage(tr("Saved %1").arg(QDir::toNativeSeparators(path)),5000);
     return true;
 }
@@ -768,7 +771,29 @@ void PgsWindow::closeEvent(QCloseEvent *event) {
     if (queue_ && queue_->running() && QMessageBox::question(this,tr("PGS Editor"),tr("The mesh queue is still making meshes. Stop it and quit?"))!=QMessageBox::Yes) {event->ignore();return;}
     if (gs2mesh_->running() && QMessageBox::question(this,tr("PGS Editor"),tr("The mesh is still being made. Stop it and quit?"))!=QMessageBox::Yes) {event->ignore();return;}
     if (!maybeSave()) {event->ignore();return;}
-    gs2mesh_->cancel();if (queue_) queue_->stop();event->accept();
+    gs2mesh_->cancel();if (queue_) queue_->stop();recovery_.discard();event->accept();
+}
+void PgsWindow::autosaveNow() {
+    if (!capture_ || !modified_ || recovery_.directory().isEmpty()) return;
+    project_.camera=viewport_->camera();project_.cameraSet=true;QString error;
+    // Paths in it are relative to the copy, as a project's are to its file.
+    if (!recovery_.write(QJsonDocument(project_.json(recovery_.file())).toJson(),projectPath_,project_.ply,&error))
+        statusBar()->showMessage(tr("Autosave failed: %1").arg(error),5000);
+}
+void PgsWindow::offerRecovery() {
+    if (const auto copy=recovery_.ask(this,tr("PGS Editor"))) recover(copy->file);
+}
+bool PgsWindow::recover(const QString &copy) {
+    if (!QFileInfo::exists(copy) || meshJob()) return false;
+    QFile aboutFile(copy+".json");QJsonObject about;if (aboutFile.open(QIODevice::ReadOnly)) about=QJsonDocument::fromJson(aboutFile.readAll()).object();
+    bool opened=false;
+    {const QScopedValueRollback<bool> recovering(recovering_,true);opened=openProject(copy);}
+    // One that cannot be opened (its PLY gone) is not offered again.
+    if (!opened) {SessionRecovery::setAside(copy);return false;}
+    SessionRecovery::remove(copy);
+    projectPath_=about["project"].toString();if (!projectPath_.isEmpty()) updateRecent(projectPath_);
+    modified_=true;syncTitle();
+    return true;
 }
 
 PgsMeshQueue *PgsWindow::meshQueue() {
