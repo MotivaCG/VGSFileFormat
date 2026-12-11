@@ -95,7 +95,10 @@ int main(int argc, char **argv) {
   // this is not one of ours, and an application meeting a newer capture needs to be able
   // to say "update" rather than "broken". Neither leaks anything a caller does not have.
   mustRefuseWith("magic", original, 0, "not a VFGS file");
-  mustRefuseWith("version", original, 4, "unsupported VGS version");
+  mustRefuseWith("version", original, 4,
+                 "unsupported VGS version 4 (this reader reads version 5; older captures must be exported again)");
+  mustRefuseWith("version, newer", original, 5,
+                 "unsupported VGS version 261 (this reader reads version 5; update it to open newer captures)");
   mustRefuse("a size in the fixed header", original, 24);
   mustRefuse("the timebase", original, 96);
   mustRefuse("a bound", original, 128);

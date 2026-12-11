@@ -105,6 +105,13 @@ uint32_t crc32(const uint8_t *p, size_t n) {
   return ~c;
 }
 namespace {
+// A capture this reader cannot read because of its version: both versions, and what to do.
+[[noreturn]] void unsupportedVersion(uint32_t version) {
+  throw Error("unsupported VGS version " + std::to_string(version) + " (this reader reads version " +
+              std::to_string(Version) +
+              (version > Version ? "; update it to open newer captures)"
+                                 : "; older captures must be exported again)"));
+}
 // An upper bound for the structural region, so a malformed prefix cannot make a reader
 // fetch or allocate something absurd before anything has been authenticated. Comfortably
 // above a real file: a million chunks of table plus the largest metadata block.
@@ -143,8 +150,8 @@ uint64_t structuralSize(const uint8_t *data, size_t size) {
   R r(data, size);
   if (r.u32() != Magic)
     throw Error("not a VFGS file");
-  if (r.u32() != Version)
-    throw Error("unsupported VGS version");
+  if (const uint32_t version = r.u32(); version != Version)
+    unsupportedVersion(version);
   const uint64_t headerSize = r.u64();
   const uint64_t signedSize = r.u64();
   if (headerSize < FixedHeaderSize || signedSize < headerSize ||
@@ -157,8 +164,8 @@ Header readHeader(const uint8_t *data, size_t size) {
   R r(data, size);
   if (r.u32() != Magic)
     throw Error("not a VFGS file");
-  if (r.u32() != Version)
-    throw Error("unsupported VGS version");
+  if (const uint32_t version = r.u32(); version != Version)
+    unsupportedVersion(version);
   Header h;
   h.headerSize = r.u64();
   h.signedSize = r.u64();
@@ -203,7 +210,10 @@ Header readHeader(const uint8_t *data, size_t size) {
       || h.encoding == 1
 #endif
       ;
-  if (!knownEncoding || !np || np > 64 || !nc || nc > 1000000 || ne > 64 ||
+  if (!knownEncoding)
+    throw Error("unsupported VGS encoding " + std::to_string(h.encoding) +
+                " (this reader reads 0, lossless, and 3, lossy; update it to open newer captures)");
+  if (!np || np > 64 || !nc || nc > 1000000 || ne > 64 ||
       !nl || nl > 64 ||
       h.headerSize != tablesSize(np, nl, ne, nc) ||
       metadataBytes > MaxMetadataSize ||
