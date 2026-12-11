@@ -5,10 +5,9 @@
 # application's installer/*.iss into installers/<App>Installer_<version>.exe, the version read
 # from the application's own header as always.
 #
-# windeployqt copies the MSVC runtime only when it finds Visual C++ in the environment, which a
-# shell outside the Developer Command Prompt does not have: without it the installer comes out
-# smaller and fails on a clean PC. VCINSTALLDIR and VCToolsRedistDir are therefore given to the
-# deploy step from the compiler CMake is using.
+# Give windeployqt the Visual C++ environment of the compiler CMake is using so it can stage
+# the matching official vc_redist.x64.exe. The deploy scripts also validate its presence;
+# each installer installs it when the required runtime is absent or older.
 
 find_program(VGS_ISCC ISCC HINTS "C:/Program Files (x86)/Inno Setup 6" "C:/Program Files/Inno Setup 6"
              DOC "Inno Setup 6's compiler, ISCC.exe")
@@ -30,15 +29,15 @@ file(TO_NATIVE_PATH "${vgs_redist_dir}/" vgs_redist_native)
 get_filename_component(vgs_qt_bin "${Qt6_DIR}/../../../bin" ABSOLUTE)
 file(TO_NATIVE_PATH "${vgs_qt_bin}" vgs_qt_bin_native)
 
-# vgs_installer(<target> <application source folder> <.iss inside it>)
-function(vgs_installer target source iss)
+# vgs_installer(<target> <application source folder>)
+function(vgs_installer target source)
   get_target_property(build_dir ${target} BINARY_DIR)
   file(TO_NATIVE_PATH "${build_dir}" build_native)
   add_custom_target(${target}_installer
       COMMAND ${CMAKE_COMMAND} -E env "VCINSTALLDIR=${vgs_vc_native}" "VCToolsRedistDir=${vgs_redist_native}"
               powershell -NoProfile -ExecutionPolicy Bypass -File "${source}/deploy.ps1"
               -BuildDir "${build_native}" -Configuration $<CONFIG> -QtBin "${vgs_qt_bin_native}"
-      COMMAND "${VGS_ISCC}" /Q "/DMyAppPathToInclude=${build_native}\\deploy" "${source}/${iss}"
+              -Iscc "${VGS_ISCC}"
       COMMENT "Deploying ${target} and compiling its installer into ${CMAKE_SOURCE_DIR}/installers"
       VERBATIM)
   add_dependencies(${target}_installer ${target})
@@ -48,13 +47,13 @@ endfunction()
 add_custom_target(installers)
 
 if(TARGET VGSEditor)
-  vgs_installer(VGSEditor "${CMAKE_SOURCE_DIR}/editor" installer/VGSEditor_InnoSetup.iss)
+  vgs_installer(VGSEditor "${CMAKE_SOURCE_DIR}/editor")
 endif()
 if(TARGET PGSEditor)
-  vgs_installer(PGSEditor "${CMAKE_SOURCE_DIR}/pgseditor" installer/PGSEditor_InnoSetup.iss)
+  vgs_installer(PGSEditor "${CMAKE_SOURCE_DIR}/pgseditor")
 endif()
 if(TARGET VGSViewer)
-  vgs_installer(VGSViewer "${CMAKE_SOURCE_DIR}/viewer" installer/VGSViewer_InnoSetup.iss)
+  vgs_installer(VGSViewer "${CMAKE_SOURCE_DIR}/viewer")
 endif()
 
 # The plugins installer: the 3ds Max, Houdini and Unreal plugins built here, staged into one

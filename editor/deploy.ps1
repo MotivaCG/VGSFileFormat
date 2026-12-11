@@ -15,6 +15,8 @@
 #   powershell -ExecutionPolicy Bypass -File deploy.ps1 -BuildDir <qmake build folder>
 #
 # The result is <BuildDir>\deploy, emptied first. Qt Creator runs it as a deploy step.
+# It then creates installers/VGSEditorInstaller_<version>.exe from that exact folder.
+# Use -SkipInstaller to stage files only (also required for Debug deployments).
 # -Python is the build machine's Python (3.11+): its version selects the embedded runtime,
 # downloaded once from python.org into <BuildDir>\cache unless -PythonEmbedZip is given,
 # and its pip installs the adapter's requirements into that runtime.
@@ -22,12 +24,16 @@ param(
     [Parameter(Mandatory = $true)][string]$BuildDir,
     [ValidateSet("VGSEditor")][string]$App = "VGSEditor",
     [string]$Configuration = "release",
-    [string]$QtBin = "C:\Qt\Qt6.8.1\6.8.0\msvc2022_64\bin",
-    [string]$Ffmpeg = "D:\Trabajos\THE4DSCANNER\GraciaConverter\Gracia4DGSConverter\build\Desktop_Qt_6_8_0_MSVC2022_64bit-Release\release\tools\ffmpeg.exe",
+    [string]$QtBin = "C:\Qt\Qt6.12\6.12.1\msvc2022_64\bin",
+    [string]$Ffmpeg = "D:\Trabajos\THE4DSCANNER\GraciaConverter\Gracia4DGSConverter\build\Desktop_Qt_6_12_1_MSVC2022_64bit-Release\release\tools\ffmpeg.exe",
     [string]$Python = "python",
-    [string]$PythonEmbedZip
+    [string]$PythonEmbedZip,
+    [switch]$SkipInstaller,
+    [string]$Iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
 )
 $ErrorActionPreference = "Stop"
+Import-Module (Join-Path $PSScriptRoot "..\cmake\VGSDeploy.psm1") -Force
+if (-not $SkipInstaller) { Assert-VGSInstallerTools $Configuration $Iscc }
 $BuildDir = (Resolve-Path -LiteralPath $BuildDir).Path
 $source = $PSScriptRoot
 $built = Join-Path $BuildDir $Configuration
@@ -54,6 +60,7 @@ Copy-Item $exe $out
 $mode = if ($Configuration -eq "debug") { "--debug" } else { "--release" }
 & $windeployqt $mode --compiler-runtime --no-translations (Join-Path $out "$App.exe")
 if ($LASTEXITCODE -ne 0) { throw "windeployqt failed ($LASTEXITCODE)." }
+Copy-VGSCompilerRuntime $out
 
 # Built-in presets, read-only beside the program.
 New-Item -ItemType Directory -Force (Join-Path $out "presets") | Out-Null
@@ -117,3 +124,4 @@ Get-ChildItem -LiteralPath $sitePackages -Directory -Filter "*.dist-info" | ForE
 if ($LASTEXITCODE -ne 0) { throw "The embedded Python cannot start the MCP server." }
 if (Test-Path (Join-Path $source "LICENSE.md")) { Copy-Item (Join-Path $source "LICENSE.md") $out }
 Write-Host "Deployed to $out"
+if (-not $SkipInstaller) { Invoke-VGSInstaller $PSScriptRoot $App $out $Iscc }

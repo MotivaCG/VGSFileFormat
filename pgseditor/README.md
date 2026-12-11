@@ -153,7 +153,7 @@ server is `mcp/server.py`, set up as `mcp/README.md` says. It is built like the 
 ## Build with CMake
 
 ```powershell
-cmake -S . -B build/cmake-msvc -G "Visual Studio 17 2022" -A x64 -DCMAKE_PREFIX_PATH=C:/Qt/Qt6.8.1/6.8.0/msvc2022_64
+cmake -S . -B build/cmake-msvc -G "Visual Studio 17 2022" -A x64 -DCMAKE_PREFIX_PATH=C:/Qt/Qt6.12/6.12.1/msvc2022_64
 cmake --build build/cmake-msvc --config Release
 ```
 
@@ -172,19 +172,19 @@ window: for a deployment or an installation.
 
 ## Build with Qt Creator
 
-Open `PGSEditor.pro` with the MSVC Qt 6.8 kit. The usual Release build directory is
-`build/Desktop_Qt_6_8_0_MSVC2022_64bit-Release`.
+Open `PGSEditor.pro` with the MSVC Qt 6.12.1 kit. The usual Release build directory is
+`build/Desktop_Qt_6_12_1_MSVC2022_64bit-Release`.
 
 ## Deploy and create the installer
 
 `deploy.ps1` makes `<build>/deploy`: `PGSEditor.exe`, Qt's libraries and plugins, the MSVC
 runtime, the licence, and gs2mesh with every library it loads in `deploy/gs2mesh` (OpenCV,
 ONNX Runtime with its CUDA and TensorRT providers, cuDNN, CUDA) and the two ONNX models in
-`deploy/gs2mesh/models` (`-StereoModel`, `-MogeModel`): about 6.5 GB. Run it in the
+`deploy/gs2mesh/models` (`-StereoModel`, `-MogeModel`): several GB. Run it in the
 compiler environment, as Qt Creator does.
 
 ```powershell
-.\deploy.ps1 -BuildDir build/Desktop_Qt_6_8_0_MSVC2022_64bit-Release
+.\deploy.ps1 -BuildDir build/Desktop_Qt_6_12_1_MSVC2022_64bit-Release
 .\deploy.ps1 -BuildDir build/cmake-msvc -Configuration Release
 ```
 
@@ -194,9 +194,13 @@ For Qt Creator's Custom Process Step under Deploy, use `powershell.exe` and:
 -NoProfile -ExecutionPolicy Bypass -File "<pgseditor>\deploy.ps1" -BuildDir "%{buildDir}"
 ```
 
-Compile `installer/PGSEditor_InnoSetup.iss` with Inno Setup 6 after deployment. It takes the
-qmake Release deploy folder by default; for a CMake build pass
-`/DMyAppPathToInclude=<pgseditor>\build\cmake-msvc\deploy`. It writes
+The deploy step also compiles `installer/PGSEditor_InnoSetup.iss` with Inno Setup 6,
+always passing the exact folder it just deployed, for both qmake and CMake builds. It writes
 the repository's `installers/PGSEditorInstaller_<version>.exe` with its parts (`-1.bin`, …) beside it:
 gs2mesh's libraries make it larger than one file may be. It offers to open `.pgsproj`
 files and adds the editor to *Open with* for `.ply`.
+
+Use `-SkipInstaller` to stage files only; Debug deployments require it. `-Iscc <path>`
+selects another Inno Setup compiler. The installer installs the bundled x64 Visual C++
+Redistributable before launching the application when an equal or newer version is absent.
+Manual Inno Setup compilation requires `/DMyAppPathToInclude=<build>\deploy`.

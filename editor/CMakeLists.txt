@@ -66,7 +66,7 @@ endif()
 # Beside the program: the built-in presets, and the ffmpeg exports mix and cut the
 # soundtrack with (tools/ffmpeg.exe). ffmpeg is not in the repository; point VGS_FFMPEG at
 # one. Without it exports still work, keeping one audio track as delivered.
-set(VGS_FFMPEG "D:/Trabajos/THE4DSCANNER/GraciaConverter/Gracia4DGSConverter/build/Desktop_Qt_6_8_0_MSVC2022_64bit-Release/release/tools/ffmpeg.exe" CACHE FILEPATH "ffmpeg copied beside the editor")
+set(VGS_FFMPEG "D:/Trabajos/THE4DSCANNER/GraciaConverter/Gracia4DGSConverter/build/Desktop_Qt_6_12_1_MSVC2022_64bit-Release/release/tools/ffmpeg.exe" CACHE FILEPATH "ffmpeg copied beside the editor")
 add_custom_command(TARGET VGSEditor POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_CURRENT_SOURCE_DIR}/presets $<TARGET_FILE_DIR:VGSEditor>/presets
     COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:VGSEditor>/mcp

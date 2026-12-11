@@ -9,7 +9,7 @@
 # Other uses require prior written authorisation, subject to mandatory law.
 
 !versionAtLeast(QT_VERSION, 6.8.0) {
-    error("VGS Editor requires Qt 6.8 or newer. Select the Desktop Qt 6.8.0 MSVC2022 64-bit kit; Qt 5 cannot build this project.")
+    error("VGS Editor requires Qt 6.8 or newer. Select the Desktop Qt 6.12.1 MSVC2022 64-bit kit; Qt 5 cannot build this project.")
 }
 QT += core gui widgets opengl openglwidgets multimedia network
 SOURCES += $$PWD/editorautomation.cpp $$PWD/mainwindowautomation.cpp
@@ -82,7 +82,7 @@ SOURCES += $$PWD/exporttask.cpp $$PWD/taskqueuedialog.cpp
 HEADERS += $$PWD/exporttask.h $$PWD/taskqueuedialog.h
 
 # Beside the program: the built-in presets, and the ffmpeg exports mix the soundtrack with.
-VGS_FFMPEG = D:/Trabajos/THE4DSCANNER/GraciaConverter/Gracia4DGSConverter/build/Desktop_Qt_6_8_0_MSVC2022_64bit-Release/release/tools/ffmpeg.exe
+VGS_FFMPEG = D:/Trabajos/THE4DSCANNER/GraciaConverter/Gracia4DGSConverter/build/Desktop_Qt_6_12_1_MSVC2022_64bit-Release/release/tools/ffmpeg.exe
 CONFIG(debug, debug|release): VGS_OUT = $$OUT_PWD/debug
 else: VGS_OUT = $$OUT_PWD/release
 builtinPresets.files = $$files($$PWD/presets/*.preset)

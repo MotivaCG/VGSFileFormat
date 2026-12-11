@@ -19,7 +19,7 @@ viewer needs no separate Rust runtime.
 From this directory:
 
 ```powershell
-cmake -S . -B build/cmake-msvc -G "Visual Studio 17 2022" -A x64 -DCMAKE_PREFIX_PATH=C:/Qt/Qt6.8.1/6.8.0/msvc2022_64
+cmake -S . -B build/cmake-msvc -G "Visual Studio 17 2022" -A x64 -DCMAKE_PREFIX_PATH=C:/Qt/Qt6.12/6.12.1/msvc2022_64
 cmake --build build/cmake-msvc --config Release
 ctest --test-dir build/cmake-msvc -C Release --output-on-failure
 ```
@@ -35,7 +35,7 @@ the editor separately.
 ## Build with Qt Creator
 
 Open `VGSViewer.pro` and select the MSVC Qt kit. The usual Release build directory
-is `build/Desktop_Qt_6_8_0_MSVC2022_64bit-Release`. Generated build files must be
+is `build/Desktop_Qt_6_12_1_MSVC2022_64bit-Release`. Generated build files must be
 regenerated with qmake after moving an existing checkout or build directory.
 
 ## Deploy and create the installer
@@ -45,7 +45,7 @@ plugins, the MSVC runtime and the decoder licence. Run it in the compiler
 environment, as Qt Creator does, so `windeployqt` can find the runtime.
 
 ```powershell
-.\deploy.ps1 -BuildDir build/Desktop_Qt_6_8_0_MSVC2022_64bit-Release
+.\deploy.ps1 -BuildDir build/Desktop_Qt_6_12_1_MSVC2022_64bit-Release
 ```
 
 For Qt Creator's Custom Process Step under Deploy, use `powershell.exe` and:
@@ -54,14 +54,18 @@ For Qt Creator's Custom Process Step under Deploy, use `powershell.exe` and:
 -NoProfile -ExecutionPolicy Bypass -File "<viewer>\deploy.ps1" -BuildDir "%{buildDir}"
 ```
 
-Compile `installer/VGSViewer_InnoSetup.iss` with Inno Setup 6 after deployment.
-It uses that qmake Release deploy directory by default and writes
-the repository's `installers/VGSViewerInstaller_<version>.exe`. To package a CMake build:
+The deploy step also compiles `installer/VGSViewer_InnoSetup.iss` with Inno Setup 6,
+always passing the exact folder it just deployed, and writes the repository's
+`installers/VGSViewerInstaller_<version>.exe`. This also works for a CMake build:
 
 ```powershell
 .\deploy.ps1 -BuildDir build/cmake-msvc
-& 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe' "/DMyAppPathToInclude=$PWD\build\cmake-msvc\deploy" installer/VGSViewer_InnoSetup.iss
 ```
+
+Use `-SkipInstaller` to stage files only; Debug deployments require it. `-Iscc <path>`
+selects another Inno Setup compiler. The installer installs the bundled x64 Visual C++
+Redistributable before launching the application when an equal or newer version is absent.
+Manual Inno Setup compilation requires `/DMyAppPathToInclude=<build>\deploy`.
 
 The installer retains the viewer's existing AppId and `.vgs`/`.pgs` associations,
 so installations continue to upgrade the same application.

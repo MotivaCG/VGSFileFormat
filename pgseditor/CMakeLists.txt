@@ -7,7 +7,7 @@
 # from ../editor, as the viewer does, and loads gs2mesh (../editor/dependencies/gs2mesh_cpp, a
 # submodule) at run time.
 #
-#   cmake -S . -B build/cmake-msvc -G "Visual Studio 17 2022" -A x64 -DCMAKE_PREFIX_PATH=C:/Qt/Qt6.8.1/6.8.0/msvc2022_64
+#   cmake -S . -B build/cmake-msvc -G "Visual Studio 17 2022" -A x64 -DCMAKE_PREFIX_PATH=C:/Qt/Qt6.12/6.12.1/msvc2022_64
 #   cmake --build build/cmake-msvc --config Release
 
 cmake_minimum_required(VERSION 3.21)
@@ -40,7 +40,7 @@ endif()
 # editor carries them in gs2mesh/models). They are not in the repository: point these at them.
 set(PGS_STEREO_MODEL "D:/Trabajos/THE4DSCANNER/3dgs2mesh/FoundationStereo/pretrained_models/onnx/foundation_stereo_vits_640x1280.onnx"
     CACHE FILEPATH "FoundationStereo .onnx for real-photo stereo")
-set(PGS_MOGE_MODEL "D:/Trabajos/ScanMeNow/RaspberrySoft/SMNForge/build/Desktop_Qt_6_8_0_MSVC2022_64bit-Profile/release/onnx/depth/moge-2-vitl-dynamic.onnx"
+set(PGS_MOGE_MODEL "D:/Trabajos/ScanMeNow/RaspberrySoft/SMNForge/build/Desktop_Qt_6_12_1_MSVC2022_64bit-Profile/release/onnx/depth/moge-2-vitl-dynamic.onnx"
     CACHE FILEPATH "MoGe-2 .onnx for the faces' relief (SMNForge's onnx/depth)")
 if(NOT EXISTS "${GS2MESH_RUNTIME}/gs2mesh.dll")
     message(WARNING "gs2mesh.dll not found in ${GS2MESH_RUNTIME}: build and install gs2mesh (see its README) to make meshes.")

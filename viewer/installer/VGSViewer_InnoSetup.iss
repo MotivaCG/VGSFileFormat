@@ -4,8 +4,8 @@
 ; VGS Viewer installer (Inno Setup 6).
 ;
 ; It packages the folder deploy.ps1 makes (build\...-Release\deploy): the viewer, its Qt
-; libraries, the MSVC runtime and the decoder licence. Run the deploy first, then
-; compile this script (Inno Setup IDE, or ISCC.exe VGSViewer_InnoSetup.iss).
+; libraries, the MSVC runtime and the decoder licence. deploy.ps1 compiles this script
+; with /DMyAppPathToInclude=<build>\deploy, including when invoked from Qt Creator.
 ;
 ; The version is not set here: it is read from ..\viewerversion.h, where the viewer
 ; takes it from too, so the installer and the program always agree.
@@ -39,7 +39,7 @@
 #define MyAppName "VGS Viewer"
 #define MyAppExeName "VGSViewer.exe"
 #ifndef MyAppPathToInclude
-  #define MyAppPathToInclude AddBackslash(SourcePath) + "..\build\Desktop_Qt_6_8_0_MSVC2022_64bit-Release\deploy"
+  #error Run viewer\deploy.ps1 -BuildDir <build>, or pass /DMyAppPathToInclude=<build>\deploy.
 #endif
 ; Every installer goes to the repository's installers folder.
 #define MyAppOutputPath AddBackslash(SourcePath) + "..\..\installers"
@@ -94,9 +94,11 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Name: "assocvgs"; Description: "VGS captures (.vgs)"; GroupDescription: "Open these files with VGS Viewer by default:"
 Name: "assocpgs"; Description: "Static captures (.pgs)"; GroupDescription: "Open these files with VGS Viewer by default:"
 
+#include "..\..\cmake\VGSCompilerRuntime.iss"
+
 [Files]
 Source: "{#MyAppPathToInclude}\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#MyAppPathToInclude}\*"; DestDir: "{app}"; Excludes: "{#MyAppExeName}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#MyAppPathToInclude}\*"; DestDir: "{app}"; Excludes: "{#MyAppExeName},vc_redist.x64.exe"; Flags: ignoreversion recursesubdirs createallsubdirs
 ; NOTE: Don't use "Flags: ignoreversion" on any shared system files
 
 [Registry]

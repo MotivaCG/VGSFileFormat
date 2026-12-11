@@ -10,10 +10,9 @@
 
 ; VGS Editor installer (Inno Setup 6).
 ;
-; It packages the folder deploy.ps1 makes (editor\deploy, beside the sources): the editor,
-; its Qt libraries, the MSVC runtime, the built-in presets and ffmpeg. Run the deploy first,
-; then compile this script (Inno Setup IDE, or ISCC.exe VGSEditor_InnoSetup.iss). A build
-; that deploys elsewhere passes its folder in: ISCC /DMyAppPathToInclude=<folder>.
+; It packages the folder deploy.ps1 makes (<build>\deploy): the editor, Qt libraries,
+; the MSVC runtime, built-in presets, ffmpeg and MCP. deploy.ps1 compiles this script
+; with /DMyAppPathToInclude=<build>\deploy, including when invoked from Qt Creator.
 ;
 ; The version is not set here: it is read from ..\licensemanagement.h, where the editor
 ; takes it from too, so the installer and the program always agree.
@@ -47,7 +46,7 @@
 #define MyAppName "VGS Editor"
 #define MyAppExeName "VGSEditor.exe"
 #ifndef MyAppPathToInclude
-  #define MyAppPathToInclude AddBackslash(SourcePath) + "..\deploy"
+  #error Run editor\deploy.ps1 -BuildDir <build>, or pass /DMyAppPathToInclude=<build>\deploy.
 #endif
 ; Every installer goes to the repository's installers folder.
 #define MyAppOutputPath AddBackslash(SourcePath) + "..\..\installers"
@@ -121,9 +120,11 @@ Type: filesandordirs; Name: "{app}\presets"
 ; so the editor's MCP menu item reflects what this installation really has.
 Type: filesandordirs; Name: "{app}\mcp"
 
+#include "..\..\cmake\VGSCompilerRuntime.iss"
+
 [Files]
 Source: "{#MyAppPathToInclude}\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#MyAppPathToInclude}\*"; DestDir: "{app}"; Excludes: "{#MyAppExeName},\mcp"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#MyAppPathToInclude}\*"; DestDir: "{app}"; Excludes: "{#MyAppExeName},\mcp,vc_redist.x64.exe"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#MyAppPathToInclude}\mcp\*"; DestDir: "{app}\mcp"; Flags: ignoreversion recursesubdirs createallsubdirs; Tasks: mcp
 ; NOTE: Don't use "Flags: ignoreversion" on any shared system files
 

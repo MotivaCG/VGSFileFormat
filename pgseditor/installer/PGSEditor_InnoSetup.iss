@@ -6,8 +6,8 @@
 ; It packages the folder deploy.ps1 makes (build\...-Release\deploy): the editor, its Qt
 ; libraries, the MSVC runtime, the VGS Editor licence and gs2mesh with its CUDA and ONNX
 ; libraries (about 5 GB, so the installer comes in parts of up to 2 GB beside setup.exe).
-; Run the deploy first, then compile this script (Inno Setup IDE, or ISCC.exe
-; PGSEditor_InnoSetup.iss; for a CMake build add /DMyAppPathToInclude=<build>\deploy).
+; deploy.ps1 compiles this script with /DMyAppPathToInclude=<build>\deploy,
+; including when invoked from Qt Creator or the top-level CMake installer target.
 ;
 ; The version is not set here: it is read from ..\pgsversion.h, where the editor takes it
 ; from too, so the installer and the program always agree.
@@ -41,7 +41,7 @@
 #define MyAppName "PGS Editor"
 #define MyAppExeName "PGSEditor.exe"
 #ifndef MyAppPathToInclude
-  #define MyAppPathToInclude AddBackslash(SourcePath) + "..\build\Desktop_Qt_6_8_0_MSVC2022_64bit-Release\deploy"
+  #error Run pgseditor\deploy.ps1 -BuildDir <build>, or pass /DMyAppPathToInclude=<build>\deploy.
 #endif
 ; Every installer goes to the repository's installers folder.
 #define MyAppOutputPath AddBackslash(SourcePath) + "..\..\installers"
@@ -104,9 +104,11 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 Name: "assocproject"; Description: "PGS projects (.pgsproj)"; GroupDescription: "Open these files with PGS Editor by default:"
 
+#include "..\..\cmake\VGSCompilerRuntime.iss"
+
 [Files]
 Source: "{#MyAppPathToInclude}\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#MyAppPathToInclude}\*"; DestDir: "{app}"; Excludes: "{#MyAppExeName}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#MyAppPathToInclude}\*"; DestDir: "{app}"; Excludes: "{#MyAppExeName},vc_redist.x64.exe"; Flags: ignoreversion recursesubdirs createallsubdirs
 ; NOTE: Don't use "Flags: ignoreversion" on any shared system files
 
 [Registry]

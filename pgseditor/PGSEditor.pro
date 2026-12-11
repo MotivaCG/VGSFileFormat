@@ -7,7 +7,7 @@
 # viewer does; gs2mesh (../editor/dependencies/gs2mesh_cpp, a submodule) is loaded at run time.
 
 !versionAtLeast(QT_VERSION, 6.8.0) {
-    error("PGS Editor requires Qt 6.8 or newer. Select the Desktop Qt 6.8.0 MSVC2022 64-bit kit.")
+    error("PGS Editor requires Qt 6.8 or newer. Select the Desktop Qt 6.12.1 MSVC2022 64-bit kit.")
 }
 QT += core gui widgets opengl openglwidgets multimedia network
 CONFIG += c++17
@@ -28,7 +28,7 @@ DEFINES += PGS_GS2MESH_DIR=\\\"$$GS2MESH_SOURCE/INSTALL_WIN64/bin\\\"
 # The ONNX models gs2mesh uses with photos, for builds run where they were made (the deployed
 # editor carries them in gs2mesh/models). Not in the repository: point these at them.
 isEmpty(PGS_STEREO_MODEL): PGS_STEREO_MODEL = D:/Trabajos/THE4DSCANNER/3dgs2mesh/FoundationStereo/pretrained_models/onnx/foundation_stereo_vits_640x1280.onnx
-isEmpty(PGS_MOGE_MODEL): PGS_MOGE_MODEL = D:/Trabajos/ScanMeNow/RaspberrySoft/SMNForge/build/Desktop_Qt_6_8_0_MSVC2022_64bit-Profile/release/onnx/depth/moge-2-vitl-dynamic.onnx
+isEmpty(PGS_MOGE_MODEL): PGS_MOGE_MODEL = D:/Trabajos/ScanMeNow/RaspberrySoft/SMNForge/build/Desktop_Qt_6_12_1_MSVC2022_64bit-Profile/release/onnx/depth/moge-2-vitl-dynamic.onnx
 DEFINES += PGS_STEREO_MODEL=\\\"$$PGS_STEREO_MODEL\\\" PGS_MOGE_MODEL=\\\"$$PGS_MOGE_MODEL\\\"
 
 INCLUDEPATH += $$PWD $$EDITOR $$EDITOR/dependencies/mint $$EDITOR/dependencies/eigen $$GS2MESH_SOURCE/include \

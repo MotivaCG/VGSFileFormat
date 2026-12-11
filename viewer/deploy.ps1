@@ -5,12 +5,17 @@
 # Package a qmake or CMake build with its Qt dependencies, MSVC runtime and licence.
 # Qt Creator deploy step: powershell.exe -NoProfile -ExecutionPolicy Bypass
 # -File "<viewer>\deploy.ps1" -BuildDir "%{buildDir}"
+# Also creates installers/VGSViewerInstaller_<version>.exe; -SkipInstaller only stages files.
 param(
     [Parameter(Mandatory = $true)][string]$BuildDir,
     [ValidateSet("release", "debug", "RelWithDebInfo", "MinSizeRel")][string]$Configuration = "release",
-    [string]$QtBin = "C:\Qt\Qt6.8.1\6.8.0\msvc2022_64\bin"
+    [string]$QtBin = "C:\Qt\Qt6.12\6.12.1\msvc2022_64\bin",
+    [switch]$SkipInstaller,
+    [string]$Iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
 )
 $ErrorActionPreference = "Stop"
+Import-Module (Join-Path $PSScriptRoot "..\cmake\VGSDeploy.psm1") -Force
+if (-not $SkipInstaller) { Assert-VGSInstallerTools $Configuration $Iscc }
 $BuildDir = (Resolve-Path -LiteralPath $BuildDir).Path
 $built = Join-Path $BuildDir $Configuration
 $exe = Join-Path $built "VGSViewer.exe"
@@ -37,4 +42,6 @@ $mode = if ($Configuration -eq "debug") { "--debug" } else { "--release" }
 & $windeployqt $mode --compiler-runtime --no-translations (Join-Path $out "VGSViewer.exe")
 if ($LASTEXITCODE -ne 0) { throw "windeployqt failed ($LASTEXITCODE)." }
 Copy-Item -LiteralPath $licence -Destination $out
+Copy-VGSCompilerRuntime $out
 Write-Host "Deployed to $out"
+if (-not $SkipInstaller) { Invoke-VGSInstaller $PSScriptRoot "VGSViewer" $out $Iscc }

@@ -682,7 +682,7 @@ temporary settings store and do not modify the user's registry.
 
 ## Build in Qt Creator
 
-Open **`editor/VGSEditor.pro`** with Qt 6.8 MSVC 2022 x64. Sources and headers are
+Open **`editor/VGSEditor.pro`** with Qt 6.12.1 MSVC 2022 x64. Sources and headers are
 resolved from `$$PWD`, including shadow builds. After adding or changing sources,
 use **Build > Run qmake** if Creator retains an earlier Makefile.
 Both qmake Debug and Release builds have been checked.
@@ -696,9 +696,9 @@ separate Rust runtime is needed to run the editor.
 CMake builds the same sources and adds automated tests:
 
 ```powershell
-cmake -S . -B build/cmake-msvc -G "Visual Studio 17 2022" -A x64 -DCMAKE_PREFIX_PATH=C:/Qt/Qt6.8.1/6.8.0/msvc2022_64
+cmake -S . -B build/cmake-msvc -G "Visual Studio 17 2022" -A x64 -DCMAKE_PREFIX_PATH=C:/Qt/Qt6.12/6.12.1/msvc2022_64
 cmake --build build/cmake-msvc --config Release --parallel 8
-$env:PATH = 'C:\Qt\Qt6.8.1\6.8.0\msvc2022_64\bin;' + $env:PATH
+$env:PATH = 'C:\Qt\Qt6.12\6.12.1\msvc2022_64\bin;' + $env:PATH
 ctest --test-dir build/cmake-msvc -C Release --output-on-failure
 ```
 
@@ -728,10 +728,17 @@ and the licence. In Qt Creator it is a Custom Process Step under Deploy (Command
 `powershell.exe`, Arguments `-NoProfile -ExecutionPolicy Bypass -File "<editor>\deploy.ps1"
 -BuildDir "%{buildDir}"`, Working directory the editor folder).
 
-`installer/VGSEditor_InnoSetup.iss` (Inno Setup 6) packages that folder into
+The deploy step also compiles `installer/VGSEditor_InnoSetup.iss` (Inno Setup 6),
+always passing the exact folder it just deployed, into
 the repository's `installers/VGSEditorInstaller_<version>.exe`: Program Files install, Start menu and
 optional desktop shortcut, `.vgsproj` opening in the editor, the licence shown before
 installing. Updates replace the built-in presets; the user's own stay in their AppData.
+
+Use `-SkipInstaller` to stage files only; Debug deployments require it. `-Iscc <path>`
+selects another Inno Setup compiler. The installer installs the bundled x64 Visual C++
+Redistributable before launching the application or configuring MCP when an equal or newer
+version is absent. Manual Inno Setup compilation requires
+`/DMyAppPathToInclude=<build>\deploy`; it never defaults to the old `editor/deploy` copy.
 
 ## Data and rendering
 

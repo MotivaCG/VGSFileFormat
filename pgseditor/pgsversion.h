@@ -5,6 +5,6 @@
 #ifndef PGSVERSION_H
 #define PGSVERSION_H
 
-#define PGS_EDITOR_VERSION_NAME "v1.2.0"
+#define PGS_EDITOR_VERSION_NAME "v1.2.1"
 
 #endif
