@@ -13,7 +13,7 @@
 # Houdini installed (from SideFX's registry entries, or the default install folders).
 # Without one, the plugin is skipped.
 
-set(VGS_HOUDINI_VERSION 1.0.0)
+set(VGS_HOUDINI_VERSION ${VGS_PLUGINS_VERSION}) # cmake/VGSPluginsVersion.cmake
 
 set(VGS_HOUDINI_ROOT "" CACHE PATH
     "Houdini installation to build the Houdini plugin against (the folder holding toolkit/); empty to find one")

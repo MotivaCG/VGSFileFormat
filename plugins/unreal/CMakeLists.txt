@@ -19,14 +19,16 @@
 # Content/ holds the editor's assets (the actor's icon, the shadow light function), saved by
 # Unreal 5.9 for development; the precompiled packages remake them with each engine. A running editor keeps vgsbridge.dll open, so it is only replaced when it changed.
 #
-# The version comes from VGS.uplugin, the one place to bump it.
+# The version is the plugins' (cmake/VGSPluginsVersion.cmake), written into the staged
+# .uplugin as its VersionName; the one in the source .uplugin is not used.
 
 set(plugin VGS)
 set(plugin_dir ${CMAKE_CURRENT_SOURCE_DIR}/${plugin})
 
-file(STRINGS ${plugin_dir}/VGS.uplugin version_line REGEX "\"VersionName\"")
-string(REGEX REPLACE ".*\"VersionName\" *: *\"([^\"]+)\".*" "\\1" plugin_version "${version_line}")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${plugin_dir}/VGS.uplugin)
+set(plugin_version ${VGS_PLUGINS_VERSION})
+set(uplugin ${CMAKE_CURRENT_BINARY_DIR}/VGS.uplugin)
+vgs_versioned_copy(${plugin_dir}/VGS.uplugin ${uplugin}
+    "\"VersionName\" *: *\"[^\"]*\"" "\"VersionName\": \"${plugin_version}\"")
 
 file(GLOB_RECURSE plugin_sources CONFIGURE_DEPENDS ${plugin_dir}/Source/* ${plugin_dir}/Shaders/* ${plugin_dir}/Content/* ${plugin_dir}/Resources/*)
 
@@ -44,7 +46,7 @@ add_custom_target(vgs_unreal_plugin ALL
     COMMAND ${CMAKE_COMMAND} -E make_directory ${stage}/Source/ThirdParty/vgsbridge/include
     COMMAND ${CMAKE_COMMAND} -E make_directory ${third_party_bin}
     COMMAND ${CMAKE_COMMAND} -E make_directory ${stage}/Resources
-    COMMAND ${CMAKE_COMMAND} -E copy ${plugin_dir}/VGS.uplugin ${stage}
+    COMMAND ${CMAKE_COMMAND} -E copy ${uplugin} ${stage}
     COMMAND ${CMAKE_COMMAND} -E copy_directory ${plugin_dir}/Source ${stage}/Source
     COMMAND ${CMAKE_COMMAND} -E copy_directory ${plugin_dir}/Shaders ${stage}/Shaders
     COMMAND ${CMAKE_COMMAND} -E copy_directory ${plugin_dir}/Content ${stage}/Content
@@ -56,7 +58,7 @@ add_custom_target(vgs_unreal_plugin ALL
     COMMAND ${CMAKE_COMMAND} -E chdir ${out}
             ${CMAKE_COMMAND} -E tar cf ${zip} --format=zip --
             ${plugin}/VGS.uplugin ${plugin}/Source ${plugin}/Shaders ${plugin}/Content ${plugin}/Resources ${plugin}/Binaries/ThirdParty
-    DEPENDS vgsbridge ${plugin_dir}/VGS.uplugin ${plugin_sources} ${bridge_header} ${decoder_license} ${icon}
+    DEPENDS vgsbridge ${uplugin} ${plugin_sources} ${bridge_header} ${decoder_license} ${icon}
     COMMENT "Assembling the Unreal plugin ${plugin} ${plugin_version}"
     VERBATIM)
 add_dependencies(vgs_unreal_plugin vgsbridge)
@@ -75,9 +77,10 @@ install(FILES ${zip} DESTINATION unreal COMPONENT unreal)
 # PGS imports use the bundled vgsbridge decoder in the editor.
 
 set(static_dir ${CMAKE_CURRENT_SOURCE_DIR}/PGS)
-file(STRINGS ${static_dir}/PGS.uplugin static_version_line REGEX "\"VersionName\"")
-string(REGEX REPLACE ".*\"VersionName\" *: *\"([^\"]+)\".*" "\\1" static_version "${static_version_line}")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${static_dir}/PGS.uplugin)
+set(static_version ${VGS_PLUGINS_VERSION})
+set(static_uplugin ${CMAKE_CURRENT_BINARY_DIR}/PGS.uplugin)
+vgs_versioned_copy(${static_dir}/PGS.uplugin ${static_uplugin}
+    "\"VersionName\" *: *\"[^\"]*\"" "\"VersionName\": \"${static_version}\"")
 file(GLOB_RECURSE static_sources CONFIGURE_DEPENDS ${static_dir}/Source/*)
 set(static_stage ${out}/PGS)
 set(static_zip ${out}/pgs-unreal-${static_version}.zip)
@@ -86,6 +89,7 @@ set(editor_dir ${CMAKE_SOURCE_DIR}/editor)
 add_custom_target(pgs_unreal_plugin ALL
     COMMAND ${CMAKE_COMMAND} -DVGS=${plugin_dir} -DSTATIC=${static_dir} -DEDITOR=${editor_dir} -DSTAGE=${static_stage}
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tools/assemble_pgs.cmake
+    COMMAND ${CMAKE_COMMAND} -E copy ${static_uplugin} ${static_stage}
 	COMMAND ${CMAKE_COMMAND} -E make_directory ${static_stage}/Source/ThirdParty/vgsbridge/include ${static_stage}/Binaries/ThirdParty/vgsbridge/Win64
 	COMMAND ${CMAKE_COMMAND} -E copy ${bridge_header} ${static_stage}/Source/ThirdParty/vgsbridge/include
 	COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:vgsbridge> ${static_stage}/Binaries/ThirdParty/vgsbridge/Win64
@@ -94,7 +98,7 @@ add_custom_target(pgs_unreal_plugin ALL
     COMMAND ${CMAKE_COMMAND} -E chdir ${out}
             ${CMAKE_COMMAND} -E tar cf ${static_zip} --format=zip --
             PGS/PGS.uplugin PGS/Source PGS/Shaders PGS/Content PGS/Resources PGS/Binaries/ThirdParty
-    DEPENDS ${static_dir}/PGS.uplugin ${static_sources} ${plugin_sources}
+    DEPENDS ${static_dir}/PGS.uplugin ${static_uplugin} ${static_sources} ${plugin_sources}
             ${editor_dir}/gaussiannormals.h ${editor_dir}/gaussiannormals.cpp ${editor_dir}/normalrigs.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/tools/assemble_pgs.cmake ${icon}
     COMMENT "Assembling the Unreal plugin PGS ${static_version}"

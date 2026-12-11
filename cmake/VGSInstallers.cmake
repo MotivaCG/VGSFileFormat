@@ -61,12 +61,8 @@ endif()
 # installers/VGSPluginsInstaller_v<version>.exe. The Unreal components (one per engine in
 # VGS_UNREAL_ENGINES) are written into an include beside the build.
 # The plugins carry the version of the applications they ship with, VGS Editor's.
-file(STRINGS "${CMAKE_SOURCE_DIR}/editor/licensemanagement.h" vgs_editor_version
-     REGEX "^#define[ \t]+VERSION_NAME[ \t]+\"v[0-9.]+\"")
-string(REGEX MATCH "[0-9]+[.][0-9]+[.][0-9]+" vgs_plugins_version "${vgs_editor_version}")
-if(NOT vgs_plugins_version)
-  message(FATAL_ERROR "VERSION_NAME not found in editor/licensemanagement.h")
-endif()
+include(${CMAKE_SOURCE_DIR}/cmake/VGSPluginsVersion.cmake)
+set(vgs_plugins_version ${VGS_PLUGINS_VERSION})
 set(vgs_plugin_targets)
 set(vgs_plugin_stage_args)
 set(vgs_plugin_iscc_args)
@@ -142,7 +138,7 @@ if(vgs_plugin_targets)
   file(TO_NATIVE_PATH "${stage}" stage_native)
   file(TO_NATIVE_PATH "${parts_file}" parts_native)
   add_custom_target(VGSPlugins_installer
-      COMMAND ${CMAKE_COMMAND} "-DSTAGE=${stage}" ${vgs_plugin_stage_args}
+      COMMAND ${CMAKE_COMMAND} "-DSTAGE=${stage}" "-DVERSION=${vgs_plugins_version}" ${vgs_plugin_stage_args}
               -P "${CMAKE_SOURCE_DIR}/plugins/installer/stage_plugins.cmake"
       COMMAND "${VGS_ISCC}" /Q "/DStage=${stage_native}" "/DParts=${parts_native}"
               "/DMyAppVersion=${vgs_plugins_version}" ${vgs_plugin_iscc_args}

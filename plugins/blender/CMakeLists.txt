@@ -7,16 +7,16 @@
 # The unpacked folder is there for development: point Blender at it (a junction into the
 # user extensions directory does it) and a rebuild is picked up on restart.
 #
-# The version comes from blender_manifest.toml, which is what Blender reads, so there is
-# one place to bump it.
+# The version is the plugins' (cmake/VGSPluginsVersion.cmake), written into the manifest the
+# zip carries; the one in the source manifest is not used.
 
 set(addon vgs)
 set(addon_dir ${CMAKE_CURRENT_SOURCE_DIR}/${addon})
 
-file(STRINGS ${addon_dir}/blender_manifest.toml version_line REGEX "^version *=")
-string(REGEX REPLACE "^version *= *\"([^\"]+)\".*" "\\1" addon_version "${version_line}")
-# Configure again when the manifest changes, so a new version names the zip.
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${addon_dir}/blender_manifest.toml)
+set(addon_version ${VGS_PLUGINS_VERSION})
+set(manifest ${CMAKE_CURRENT_BINARY_DIR}/blender_manifest.toml)
+vgs_versioned_copy(${addon_dir}/blender_manifest.toml ${manifest}
+    "\nversion *= *\"[^\"]*\"" "\nversion = \"${addon_version}\"")
 
 set(addon_files
     blender_manifest.toml
@@ -33,7 +33,9 @@ set(addon_files
     logo.png)
 set(addon_sources "")
 foreach(file ${addon_files})
-  list(APPEND addon_sources ${addon_dir}/${file})
+  if(NOT file STREQUAL "blender_manifest.toml")
+    list(APPEND addon_sources ${addon_dir}/${file})
+  endif()
 endforeach()
 
 set(stage ${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/${addon})
@@ -46,12 +48,13 @@ add_custom_target(vgs_blender_addon ALL
     COMMAND ${CMAKE_COMMAND} -E remove_directory ${stage}
     COMMAND ${CMAKE_COMMAND} -E make_directory ${stage}/bin
     COMMAND ${CMAKE_COMMAND} -E copy ${addon_sources} ${stage}
+    COMMAND ${CMAKE_COMMAND} -E copy ${manifest} ${stage}
     COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:vgsbridge> ${stage}/bin
     COMMAND ${CMAKE_COMMAND} -E copy ${decoder_license} ${stage}/bin/LICENSE.md
     COMMAND ${CMAKE_COMMAND} -E chdir ${stage}
             ${CMAKE_COMMAND} -E tar cf ${zip} --format=zip --
             ${addon_files} bin/$<TARGET_FILE_NAME:vgsbridge> bin/LICENSE.md
-    DEPENDS vgsbridge ${addon_sources} ${decoder_license}
+    DEPENDS vgsbridge ${addon_sources} ${manifest} ${decoder_license}
     COMMENT "Packaging the Blender add-on ${addon} ${addon_version}"
     VERBATIM)
 add_dependencies(vgs_blender_addon vgsbridge)

@@ -12,7 +12,7 @@
 # only, so this needs its SDK: VGS_3DSMAX_SDK (the folder holding include/ and lib/), or
 # else the newest "3ds Max <year> SDK/maxsdk" installed. Without one, the plugin is skipped.
 
-set(VGS_3DSMAX_VERSION 0.1.0)
+set(VGS_3DSMAX_VERSION ${VGS_PLUGINS_VERSION}) # cmake/VGSPluginsVersion.cmake
 
 set(VGS_3DSMAX_SDK "" CACHE PATH
     "3ds Max SDK to build the 3ds Max plugin against (the maxsdk folder); empty to find one")

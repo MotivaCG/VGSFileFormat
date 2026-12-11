@@ -14,6 +14,8 @@
 # Blender's API and is GPL, as everything written against that API is; the library holds
 # the decoder and ships under the decoder's own terms. plugins/README.md says more.
 
+include(${CMAKE_SOURCE_DIR}/cmake/VGSPluginsVersion.cmake) # VGS_PLUGINS_VERSION, the VGS Editor's
+
 add_subdirectory(vgsbridge)
 add_subdirectory(blender)
 add_subdirectory(houdini)

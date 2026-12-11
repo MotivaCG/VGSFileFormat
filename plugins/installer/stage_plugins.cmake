@@ -4,6 +4,7 @@
 #   HOUDINI_DIR   the Houdini package folder (vgs.json and vgs/), optional
 #   UNREAL_DIR    the Unreal packages folder (UE<engine>/<plugin>-unreal-*-Win64.zip), optional
 #   ENGINES       the engines to take from it, separated by commas
+#   VERSION       the plugins' version: older packages left in the folder are not taken
 # giving STAGE/3dsmax/VGS, STAGE/houdini/{vgs.json,vgs} and STAGE/unreal/UE<engine>/{VGS,PGS}.
 
 file(REMOVE_RECURSE "${STAGE}")
@@ -26,10 +27,10 @@ endif()
 if(UNREAL_DIR)
   string(REPLACE "," ";" engines "${ENGINES}")
   foreach(engine IN LISTS engines)
-    file(GLOB zips "${UNREAL_DIR}/UE${engine}/*-unreal-*-UE${engine}-Win64.zip")
+    file(GLOB zips "${UNREAL_DIR}/UE${engine}/*-unreal-${VERSION}-UE${engine}-Win64.zip")
     list(LENGTH zips count)
     if(NOT count EQUAL 2)
-      message(FATAL_ERROR "Expected the VGS and PGS packages in ${UNREAL_DIR}/UE${engine}, found ${count}")
+      message(FATAL_ERROR "Expected the VGS and PGS ${VERSION} packages in ${UNREAL_DIR}/UE${engine}, found ${count}")
     endif()
     foreach(zip IN LISTS zips)
       file(ARCHIVE_EXTRACT INPUT "${zip}" DESTINATION "${STAGE}/unreal/UE${engine}")
