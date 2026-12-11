@@ -89,8 +89,8 @@ shares (viewport, export, normals) from `../editor`; it is supplied under the
   the view cube goes through the main mesh and its LODs.
 - **Lights**: point and directional, added, deleted, edited, turned off and on (H); the
   gizmo moves a point light (G) and turns a directional one (R). Each splat is lit by its
-  normal, Lambert in linear light, plus *Self-illumination* of its colour glowing on its own
-  (10 %, as Unreal's default). With no light on, the splats show as captured. A new capture
+  normal, Lambert in linear light, and *Self-illumination* mixes that with the splat as
+  captured: 0 % lit only, 100 % as captured whatever the lights (10 %, as Unreal's default). With no light on, the splats show as captured. A new capture
   comes with a magenta and a blue rim light, both off. *Lights > Presets* replaces the lights
   with a ready-made lighting (neon rims, sodium and teal night, red and cyan, three-point, daylight sun, sunset, soft
   studio, horror, campfire); *Lights > All lights* turns them all on or off. A light's colour

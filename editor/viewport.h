@@ -166,8 +166,8 @@ public:
     bool packedFramePending() const { return frame_ && frame_->packed && drawnPacked_ && drawnPackedSerial_!=frameSerial_; }
 
     // Lights for the splats, the PGS editor's: each splat is lit by its own normal
-    // (RenderFrame::normals), Lambert in linear light, plus selfIllumination of its colour as
-    // it glows on its own, as Unreal's Shaded splats are. With no enabled light the colours are
+    // (RenderFrame::normals), Lambert in linear light, then mixed with its colour as captured by
+    // selfIllumination, as Unreal's Shaded splats are. With no enabled light the colours are
     // drawn as captured. Only after enableLighting(), which must come before the widget is
     // first shown: the editor's and the viewer's shaders have none of it.
     struct ViewLight {

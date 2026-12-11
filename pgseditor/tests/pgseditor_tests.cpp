@@ -429,6 +429,10 @@ void PgsEditorTests::lightsShadeTheSplats() {
     QVERIFY(viewport->lit());
     const QImage same=shot();
     QVERIFY2(std::abs(luminance(average(same,centre))-luminance(average(unlit,centre)))<0.02,"self-illumination 1 with a dark light is the capture as captured");
+    // Self-illumination is a mix, not added light: at 1 a bright sun changes nothing either.
+    window.project().lights[0].intensity=3;window.project().lights[0].setAngles(0,0);window.selectLight(-1);
+    const QImage mixed=shot();
+    QVERIFY2(std::abs(luminance(average(mixed,centre))-luminance(average(unlit,centre)))<0.02,"self-illumination 1 with a bright light is the capture as captured");
     // A sun from the front lights the front; from behind it does not.
     window.setSelfIllumination(0.1f);auto &sun=window.project().lights[0];sun.intensity=1.5f;sun.setAngles(0,0);window.selectLight(-1);
     const double front=luminance(average(shot(),centre));

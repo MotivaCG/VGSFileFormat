@@ -68,8 +68,8 @@ struct PgsProject {
     QString colmap;
     bool colmapDeclined = false;
     QVector<PgsLight> lights;
-    // How much of the splats' colour glows on its own when lit (Unreal's Self-illumination
-    // Amount, 0.1 by default there too).
+    // When lit, the mix between the splats lit by the lights (0) and as captured (1): Unreal's
+    // Self-illumination Amount, 0.1 by default there too.
     float selfIllumination = 0.1f;
     // Every light turning together, on top of each one's own turn (PgsLight::turnSeconds): once
     // every 5 s for a new capture, ready for Play (the clock does not start by itself).

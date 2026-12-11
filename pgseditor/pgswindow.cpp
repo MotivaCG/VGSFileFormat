@@ -447,7 +447,7 @@ void PgsWindow::buildPanel() {
     layout->addWidget(normalsButton_);connect(normalsButton_,&QPushButton::clicked,this,[this] {estimateNormals();});
     auto *selfRow=new QHBoxLayout;selfRow->addWidget(new QLabel(tr("Self-illumination")));
     selfIllumination_=new QSlider(Qt::Horizontal);selfIllumination_->setObjectName("selfIllumination");selfIllumination_->setRange(0,100);selfIllumination_->setValue(10);
-    selfIllumination_->setToolTip(tr("How much of the splats' colour glows on its own when lights are on: 0 lit by them only, 100% as captured plus the lights. 10% as Unreal's default."));
+    selfIllumination_->setToolTip(tr("The mix, when lights are on, between the splats lit by them and as captured: 0 lit only, 100% as captured whatever the lights. 10% as Unreal's default."));
     selfValue_=new QLabel("10%");selfValue_->setMinimumWidth(36);selfRow->addWidget(selfIllumination_,1);selfRow->addWidget(selfValue_);layout->addLayout(selfRow);
     connect(selfIllumination_,&QSlider::valueChanged,this,[this](int v) {selfValue_->setText(QStringLiteral("%1%").arg(v));if (!syncing_) setSelfIllumination(v/100.f);});
     layout->addSpacing(8);

@@ -63,8 +63,9 @@ out vec4 rgba;
 vec3 marked(vec3 c) { return usePurgeMask && abs(modifierVisibility-0.75)<0.1 ? mix(c,vec3(1.0,0.2,0.75),0.7) : c; }
 #ifdef VGS_LIGHTING
 // The PGS editor's lights (Viewport::setLights): the colour as captured, in linear light, is
-// lit by each enabled light along the record's normal, plus selfIllumination of it glowing
-// on its own. With no light the colour stays as it is.
+// lit by each enabled light along the record's normal, then mixed with it as captured by
+// selfIllumination, as Unreal's lerp: 0 lit only, 1 as captured whatever the lights. With no
+// light the colour stays as it is.
 uniform int lightCount;
 uniform vec4 lightPosition[8]; // xyz: a point light's position, or the way a directional one travels; w: 1 directional
 uniform vec4 lightColour[8];   // rgb: colour times intensity; a: a point light's range, 0 for none
@@ -78,7 +79,7 @@ vec3 lit(vec3 c) {
     vec3 world=(model*vec4(position,1)).xyz;
     vec3 n=hasNormals ? texelFetch(normalData,int(sourceId)).xyz : vec3(0);
     n=dot(n,n)>1e-12 ? normalize(mat3(model)*n) : vec3(0); // none: no direct light
-    vec3 light=vec3(selfIllumination);
+    vec3 light=vec3(0);
     for(int i=0;i<8;++i) {
         if(i>=lightCount) break;
         vec3 l;float attenuation=1.0;
@@ -90,7 +91,7 @@ vec3 lit(vec3 c) {
         }
         light+=lightColour[i].rgb*(attenuation*max(dot(n,l),0.0));
     }
-    return clamp(toSrgb(toLinear(c)*light),0.0,1.0);
+    return clamp(toSrgb(toLinear(c)*mix(light,vec3(1),selfIllumination)),0.0,1.0);
 }
 #else
 vec3 lit(vec3 c) { return c; }
@@ -304,7 +305,7 @@ void main() {
         fragColor=vec4(c*(0.6+0.4*abs(dot(n,normalize(eye-worldPosition)))),1);
         return;
     }
-    vec3 light=vec3(selfIllumination);
+    vec3 light=vec3(0);
     for(int i=0;i<8;++i) {
         if(i>=lightCount) break;
         vec3 l;float attenuation=1.0;
@@ -315,7 +316,8 @@ void main() {
         }
         light+=lightColour[i].rgb*(attenuation*max(dot(n,l),0.0));
     }
-    fragColor=vec4(clamp(toSrgb(toLinear(c)*light),0.0,1.0),1);
+    // Self-illumination mixes the lit albedo with the albedo as it is, as on the splats.
+    fragColor=vec4(clamp(toSrgb(toLinear(c)*mix(light,vec3(1),selfIllumination)),0.0,1.0),1);
 }
 )GLSL";
 // Projection and SH evaluation are independent of the quad's corner. Transform
