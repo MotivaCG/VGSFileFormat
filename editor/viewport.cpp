@@ -1363,8 +1363,8 @@ void Viewport::updateStatistics() {
     if (viewerMode_) {statistics_->hide();return;}
     statistics_->setVisible(bool(frame_));
     if (!frame_) {statistics_->clear();return;}
-    QString text=tr("%1 source points\nDecode %2 ms   ·   upload %3 ms   ·   %4")
-        .arg(qulonglong(frame_->points.size())).arg(frame_->decodeMs,0,'f',1).arg(uploadMs_,0,'f',1).arg(shCoefficients_ ? "SH" : "base color");
+    QString text=tr("%1 source points   ·   %2 visible\nDecode %3 ms   ·   upload %4 ms   ·   %5")
+        .arg(qulonglong(frame_->points.size())).arg(qulonglong(visibleSplats())).arg(frame_->decodeMs,0,'f',1).arg(uploadMs_,0,'f',1).arg(shCoefficients_ ? "SH" : "base color");
     if (!playbackTimeText_.isEmpty()) text+='\n'+playbackTimeText_;
     const QScreen *screen=window()->windowHandle() ? window()->windowHandle()->screen() : QGuiApplication::primaryScreen();
     const QString viewport=viewportIdle_ ? tr("Viewport idle")
@@ -1377,6 +1377,22 @@ void Viewport::updateStatistics() {
         .arg(playback).arg(targetPlaybackFps_,0,'f',1).arg(viewport);
     if (statistics_->text()!=text) {statistics_->setText(text);statistics_->adjustSize();}
 }
+size_t Viewport::visibleSplats() {
+    if (!frame_) return 0;
+    if (!visibleSplatsDirty_ && visibleSplatsSerial_==frameSerial_) return visibleSplats_;
+    if (!visibleSplatsDirty_ && playbackPlaying_ && visibleSplatsClock_.isValid() && visibleSplatsClock_.elapsed()<500) return visibleSplats_;
+    size_t count=0;
+    if (frame_->points.empty() && frame_->packed) count=size_t(std::count(frame_->packed->alive.begin(),frame_->packed->alive.end(),uint8_t(1)));
+    else {
+        // What the viewport keeps, a crop being edited included: those it shows red go.
+        const auto model=transform_.matrix();
+        auto stack=modifiers_;if (!modifierStack_) {Modifier m;m.crop=crop_;stack={m};}
+        const CompiledModifiers modifiers(stack);
+        for (const auto &point:frame_->points) count+=keepsPreviewPoint(point,model,modifiers,frame_->greensApplied);
+    }
+    visibleSplats_=count;visibleSplatsSerial_=frameSerial_;visibleSplatsDirty_=false;visibleSplatsClock_.restart();
+    return count;
+}
 void Viewport::setPlaybackTime(double seconds,double duration) {
     // The statistics timer refreshes this label during playback. Repainting the
     // Gaussian scene here would draw the old frame while the worker decodes the new one.
@@ -1385,7 +1401,7 @@ void Viewport::setPlaybackTime(double seconds,double duration) {
 }
 void Viewport::setTransform(const Transform &transform) {
     if (transform_.position==transform.position && transform_.rotation==transform.rotation && transform_.scale==transform.scale && transform_.shear==transform.shear) return;
-    transform_=transform;update();
+    transform_=transform;visibleSplatsDirty_=true;update();
 }
 void Viewport::setCamera(const Camera &camera) {
     focusTimer_.stop();orbitInertiaTimer_.stop();orbitDragging_=false;camera_ = camera;
@@ -1847,12 +1863,12 @@ void Viewport::applyEditableTransform(const Transform &transform) {
     else { transform_ = transform; emit transformEdited(transform); }
     update();
 }
-void Viewport::setCrop(const CropVolume &crop) { crop_ = crop; if (cpuFiltered_) frameDirty_=true; update(); }
+void Viewport::setCrop(const CropVolume &crop) { crop_ = crop; visibleSplatsDirty_=true; if (cpuFiltered_) frameDirty_=true; update(); }
 // The same QVector data is the same stack: the viewport holds a reference to it, so any
 // edit of the caller's copy detaches that copy and arrives here as different data.
 void Viewport::setModifiers(const QVector<Modifier> &modifiers) {
     if (modifierStack_ && modifiers_.size()==modifiers.size() && modifiers_.constData()==modifiers.constData()) return;
-    modifiers_=modifiers;modifierStack_=true;compiledModifiers_.reset();if (cpuFiltered_) frameDirty_=true;update();
+    modifiers_=modifiers;modifierStack_=true;compiledModifiers_.reset();visibleSplatsDirty_=true;if (cpuFiltered_) frameDirty_=true;update();
 }
 void Viewport::setCropEditing(bool enabled) {
     if (cropEditing_==enabled) return;

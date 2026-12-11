@@ -336,6 +336,13 @@ private:
     ViewCube *viewCube_;
     QLabel *statistics_;
     QString playbackTimeText_;
+    // The statistics' splats drawn in all (on screen or not): counted again when the frame or
+    // what hides splats changes, at most twice a second while playing.
+    size_t visibleSplats();
+    size_t visibleSplats_ = 0;
+    quint64 visibleSplatsSerial_ = ~quint64(0);
+    bool visibleSplatsDirty_ = true;
+    QElapsedTimer visibleSplatsClock_;
     QTimer performanceTimer_;
     QElapsedTimer performanceClock_;
     quint64 presentedFrameSerial_ = 0;

@@ -26,6 +26,8 @@
 #include <QWheelEvent>
 #include <QSurfaceFormat>
 #include <QPainterPath>
+#include <QLabel>
+#include <QQuaternion>
 #include <QtTest>
 #include <cmath>
 #include <memory>
@@ -651,6 +653,22 @@ private slots:
         crop.showRemovedInRed = true; viewport.setCrop(crop); QCOMPARE(reddish(),0);
         crop.enabled = false; viewport.setCrop(crop); QVERIFY(countRed()>30);
         QCOMPARE(frame->points.size(),size_t(2)); // Crop preview never removes source points.
+    }
+    void statisticsCountTheSplatsDrawnInAll() {
+        // Source points are the frame's; visible, those a crop or modifier leaves, on screen or not.
+        Viewport viewport; viewport.resize(600,400); viewport.setGrid(false);
+        auto frame = std::make_shared<RenderFrame>(); frame->total = 3;
+        frame->points = {{{0,0,0},{0,1,0},0},{{0.9f,0,0},{1,0,0},1},{{50,0,0},{1,0,0},2}}; viewport.setFrame(frame);
+        viewport.show(); QVERIFY(QTest::qWaitForWindowExposed(&viewport));
+        auto *label = viewport.findChild<QLabel *>("viewportStatistics"); QVERIFY(label);
+        QTRY_VERIFY(label->text().startsWith("3 source points   \u00b7   3 visible"));
+        CropVolume crop; crop.enabled = true; crop.radius = crop.radiusZ = 0.4f; crop.height = 1; viewport.setCrop(crop);
+        QTRY_VERIFY(label->text().startsWith("3 source points   \u00b7   1 visible"));
+        // Edited, the crop shows what it removes in red: still removed.
+        viewport.setCropEditing(true); viewport.update();
+        QTRY_VERIFY(label->text().startsWith("3 source points   \u00b7   1 visible"));
+        crop.enabled = false; viewport.setCrop(crop);
+        QTRY_VERIFY(label->text().startsWith("3 source points   \u00b7   3 visible"));
     }
     void boxAndCylinderUseTheirOwnGpuBoundary() {
         Viewport viewport; viewport.resize(600,400); viewport.setGrid(false); viewport.setPointSize(10);

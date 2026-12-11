@@ -719,7 +719,9 @@ private slots:
         vgs::encodeSequence(h,[&](size_t) {return packExportFrame(f,0);},[&](uint64_t offset,const uint8_t *data,size_t count) {
             if (!file.seek(qint64(offset)) || file.write(reinterpret_cast<const char *>(data),qint64(count))!=qint64(count)) throw std::runtime_error("Cannot create fixture.");
         },options);file.close();
-        MainWindow window(nullptr,dir.filePath("presets"));window.show();QVERIFY(QTest::qWaitForWindowExposed(&window));
+        // Wide enough for the timeline's side groups to leave the transport centred: at the
+        // default 1400 px the side panel leaves too little and it sits in the gap.
+        MainWindow window(nullptr,dir.filePath("presets"));window.resize(1700,900);window.show();QVERIFY(QTest::qWaitForWindowExposed(&window));
         auto *emptyTree=window.findChild<QTreeWidget *>("modifierTree");QVERIFY(emptyTree);QVERIFY(!emptyTree->isEnabled());QVERIFY(emptyTree->isColumnHidden(1));
         auto *startupDisplay=window.findChild<QWidget *>("viewportDisplayControls");QVERIFY(startupDisplay);QVERIFY(startupDisplay->isEnabled());
         const auto emptyImage=emptyTree->viewport()->grab().toImage();const auto rowRect=emptyTree->visualItemRect(emptyTree->topLevelItem(0));
@@ -798,7 +800,7 @@ private slots:
         auto *transport=window.findChild<QWidget *>("timelinePlaybackControls");auto *fields=window.findChild<QWidget *>("timelineFrameControls");auto *speedControls=window.findChild<QWidget *>("timelineSpeedControls");QVERIFY(transport);QVERIFY(fields);QVERIFY(speedControls);
         QVERIFY(transport->mapTo(&window,QPoint()).y()<sliderControl->mapTo(&window,QPoint()).y());
         QVERIFY(fields->geometry().right()<transport->geometry().left());QVERIFY(transport->geometry().right()<speedControls->geometry().left());
-        QVERIFY(std::abs(transport->geometry().center().x()-transport->parentWidget()->width()/2)<=1);
+        QVERIFY2(std::abs(transport->geometry().center().x()-transport->parentWidget()->width()/2)<=1,qPrintable(QString("Transport %1-%2 in %3; fields end at %4, speed starts at %5.").arg(transport->geometry().left()).arg(transport->geometry().right()).arg(transport->parentWidget()->width()).arg(fields->geometry().right()).arg(speedControls->geometry().left())));
         for (auto *label:transport->parentWidget()->findChildren<QLabel *>()) QVERIFY(label->text()!="TIMELINE");
         auto enter=[&](QDoubleSpinBox *field,double value) {field->setFocus();field->selectAll();QTest::keyClicks(field,field->locale().toString(value,'f',3));QTest::keyClick(field,Qt::Key_Return);};
         secondsButton->click();QVERIFY(secondsButton->isChecked());QCOMPARE(frameField->prefix(),QString("Time "));QCOMPARE(frameField->suffix(),QString(" of 0.167 s"));

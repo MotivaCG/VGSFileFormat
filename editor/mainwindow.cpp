@@ -1991,7 +1991,9 @@ double MainWindow::playbackTime(double elapsed,bool *finished) const {
     }
     double t=playStart_+elapsed*project_.speed;
     if (t>end) {
-        if (project_.loop && end>project_.in) t=project_.in+std::fmod(t-project_.in,end-project_.in+1.0/info_.fps);
+        // Wrapping half a frame past End: frames are the nearest, so the time never rounds to
+        // the one after End, now that the playhead may stand outside the range.
+        if (project_.loop && end>project_.in) {const double half=0.5/info_.fps;t=project_.in-half+std::fmod(t-project_.in+half,end-project_.in+2*half);}
         else {if (finished) *finished=true;return end;}
     }
     return t;
