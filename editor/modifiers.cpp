@@ -143,6 +143,10 @@ double Modifier::bakeSize() const {
 double Project::antialiasingBake() const {
     double size=0;for (const auto &m:modifiers) if (m.active() && m.type==ModifierType::BakeAntialiasing) size=std::max(size,m.bakeSize());return size;
 }
+const Modifier *Project::lighting() const {
+    for (auto i=modifiers.crbegin();i!=modifiers.crend();++i) if (i->active() && i->type==ModifierType::Lighting) return &*i;
+    return nullptr;
+}
 bool CompiledModifiers::erases(int chunk,uint32_t record) const {
     const auto it=erased.find(chunk);return it!=erased.end() && std::binary_search(it->second.begin(),it->second.end(),record);
 }
@@ -361,6 +365,7 @@ QJsonArray Project::modifierJson() const {
             case ModifierType::PurgeIsolated: type="purge-isolated";break;
             case ModifierType::Walk: type="walk";break;
             case ModifierType::BakeAntialiasing: type="bake-antialiasing";break;
+            case ModifierType::Lighting: type="lighting";break;
             case ModifierType::PruneLowContribution: type="prune-low-contribution";break;
             case ModifierType::Audio: type="audio";break;
             case ModifierType::Colour: type="colour";break;
@@ -390,6 +395,7 @@ QJsonArray Project::modifierJson() const {
                 QJsonArray chunks;for (const auto &[chunk,records]:m.erased) if (!records.empty()) chunks.append(QJsonObject{{"chunk",chunk},{"records",packRecords(records)}});
                 item["erase"]=QJsonObject{{"identity","source-chunk-record"},{"chunks",chunks}};
             }
+            else if (m.type==ModifierType::Lighting) item["lighting"]=QJsonObject{{"preset",m.lightingPreset},{"selfIllumination",m.selfIllumination},{"normalRadius",m.normalRadius},{"normalPasses",m.normalPasses},{"recalculateNormals",m.recalculateNormals},{"selfShadows",m.selfShadows}};
             else if (m.type==ModifierType::Colour) item["colour"]=QJsonObject{{"opacity",m.colourOpacity},{"exposure",m.colourExposure},{"temperature",m.colourTemperature},{"tint",m.colourTint},{"saturation",m.colourSaturation},
                 {"despill",m.colourDespill!=Modifier::DespillNone},{"despillMode",m.colourDespill==Modifier::DespillAlways ? "always" : m.colourDespill==Modifier::DespillOnExport ? "export" : "none"},{"despillStrength",m.colourDespillStrength},{"greenGain",m.colourGreenGain},{"viewChroma",m.colourViewChroma},{"recoverSkin",m.colourRecoverSkin},{"removeFringe",m.colourRemoveFringe}};
             else if (m.type==ModifierType::Audio) item["audio"]=QJsonObject{{"source",m.audioFile.isEmpty() ? "capture" : "file"},{"file",m.audioFile},{"offset",m.audioOffset},{"volume",m.audioVolume},{"loop",m.audioLoop}};

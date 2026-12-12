@@ -98,6 +98,7 @@ QString typeName(const Modifier &modifier) {
     case ModifierType::PruneLowContribution: return ModifierPanel::tr("Prune low contribution");
     case ModifierType::Audio: return ModifierPanel::tr("Audio");
     case ModifierType::Colour: return ModifierPanel::tr("Color");
+    case ModifierType::Lighting: return ModifierPanel::tr("Lighting");
     case ModifierType::Erase: return ModifierPanel::tr("Eraser");
     case ModifierType::LoopMorph: return ModifierPanel::tr("Loop morph");
     }
@@ -115,6 +116,7 @@ QString typeDescription(ModifierType type) {
     case ModifierType::PruneLowContribution: return ModifierPanel::tr("Removes the splats that add least to the image:\nthe hidden, the faint and the tiny, measured by rendering each chunk\nfrom around the capture. Up to a share of them, and never one\nthat covers more than a set area.");
     case ModifierType::Audio: return ModifierPanel::tr("The soundtrack: the capture's own or a file, with an offset.\nThe editor plays it with the timeline; exports carry it in sync as AAC (VGS) or MP3 (MINT).");
     case ModifierType::Colour: return ModifierPanel::tr("Exposure, white balance and saturation for the whole capture,\nview-dependent color included, and green spill removal.\nShown in the viewport; exports keep the capture's own color tables.");
+    case ModifierType::Lighting: return ModifierPanel::tr("Preview with Original, Drive, Horror or Sun.\nCalculate, smooth and bake normals for playback and export.\nSelf-illumination: 0% fully lit, 100% original colour.");
     case ModifierType::Erase: return ModifierPanel::tr("Removes splats picked by hand with a brush or a lasso:\nfloaters, stray pieces, whatever the filters miss.\nA splat is itself only within one chunk, so each chunk keeps its own picks.");
     case ModifierType::LoopMorph: return ModifierPanel::tr("Adds frames after End that morph the End frame back into the Start frame,\nso a loop plays without a jump. Numbered markers on both frames guide it.\nThe cleaning modifiers above it shape those two frames; the ones below apply to its frames.");
     }
@@ -129,6 +131,7 @@ QColor modifierColour(ModifierType type) {
     case ModifierType::PurgeIsolated: return QColor(QRgb(0xEF4A6Cu));
     case ModifierType::Erase: return QColor(QRgb(0xF7637Bu));
     case ModifierType::Colour: return QColor(QRgb(0x8A95A3u));
+    case ModifierType::Lighting: return QColor(QRgb(0xE5B94Cu));
     case ModifierType::AnimateTransform: return QColor(QRgb(0x1DA8E8u));
     case ModifierType::Walk: return QColor(QRgb(0x2F7CF6u));
     case ModifierType::LoopMorph: return QColor(QRgb(0x8657F5u));
@@ -173,7 +176,7 @@ const QVector<KindGroup> &kindGroups() {
     static const QVector<KindGroup> groups{
         {QT_TRANSLATE_NOOP("ModifierPanel","Clean"),{{QT_TRANSLATE_NOOP("ModifierPanel","Crop"),0,ModifierType::Crop},{QT_TRANSLATE_NOOP("ModifierPanel","Remove green points"),2,ModifierType::RemoveGreen},
                           {QT_TRANSLATE_NOOP("ModifierPanel","Purge Isolated"),4,ModifierType::PurgeIsolated},{QT_TRANSLATE_NOOP("ModifierPanel","Eraser"),10,ModifierType::Erase}}},
-        {QT_TRANSLATE_NOOP("ModifierPanel","Look"),{{QT_TRANSLATE_NOOP("ModifierPanel","Color"),9,ModifierType::Colour}}},
+        {QT_TRANSLATE_NOOP("ModifierPanel","Look"),{{QT_TRANSLATE_NOOP("ModifierPanel","Color"),9,ModifierType::Colour},{QT_TRANSLATE_NOOP("ModifierPanel","Lighting"),12,ModifierType::Lighting}}},
         {QT_TRANSLATE_NOOP("ModifierPanel","Motion"),{{QT_TRANSLATE_NOOP("ModifierPanel","Animate transform"),3,ModifierType::AnimateTransform},{QT_TRANSLATE_NOOP("ModifierPanel","Walk"),5,ModifierType::Walk},
                            {QT_TRANSLATE_NOOP("ModifierPanel","Loop morph"),11,ModifierType::LoopMorph}}},
         {QT_TRANSLATE_NOOP("ModifierPanel","Sound"),{{QT_TRANSLATE_NOOP("ModifierPanel","Audio"),8,ModifierType::Audio}}},
@@ -382,7 +385,7 @@ ModifierPanel::ModifierPanel(QWidget *parent):QWidget(parent) {
         for (const auto &group:kindGroups()) {
             if (type_->count()) type_->insertSeparator(type_->count());
             for (const auto &kind:group.kinds) {
-                const QString shortcut=QStringLiteral("F%1").arg(key++);
+                const QString shortcut=QStringLiteral("F%1").arg(kind.type==ModifierType::Lighting ? 12 : key++);
                 type_->addItem(swatch(modifierColour(kind.type)),QStringLiteral("%1  (%2)").arg(tr(kind.name),shortcut),kind.data);
                 // Each kind says what it does, in the list and in the context menu's Add modifier.
                 type_->setItemData(type_->count()-1,typeDescription(kind.type)+"\n"+tr("Shortcut: %1").arg(shortcut),Qt::ToolTipRole);
@@ -541,6 +544,11 @@ QIcon ModifierPanel::modifierIcon(ModifierType type,const QColor &ink,const QCol
             p.drawPolygon(QPolygonF{{11,27},{4.5,20.5},{18,7},{25.5,14.5},{13,27}});p.drawLine(QPointF(13,27),QPointF(28,27));
             accent(p,c);p.drawLine(QPointF(10,15),QPointF(17.5,22.5));
             break;
+        case ModifierType::Lighting: {
+            p.drawEllipse(QPointF(16,16),6,6);accent(p,c);
+            for (int i=0;i<8;++i) {const double a=i*3.14159265358979323846/4;const QPointF d(std::cos(a),std::sin(a));p.drawLine(QPointF(16,16)+d*9,QPointF(16,16)+d*13);}
+            break;
+        }
         case ModifierType::Colour: { // a contrast disc, its dark half in colour
             p.drawEllipse(QPointF(16,16),11,11);
             QPainterPath half;half.moveTo(16,5);half.arcTo(QRectF(5,5,22,22),90,180);half.closeSubpath();

@@ -450,6 +450,8 @@ void PgsWindow::buildPanel() {
     selfIllumination_->setToolTip(tr("The mix, when lights are on, between the splats lit by them and as captured: 0 lit only, 100% as captured whatever the lights. 10% as Unreal's default."));
     selfValue_=new QLabel("10%");selfValue_->setMinimumWidth(36);selfRow->addWidget(selfIllumination_,1);selfRow->addWidget(selfValue_);layout->addLayout(selfRow);
     connect(selfIllumination_,&QSlider::valueChanged,this,[this](int v) {selfValue_->setText(QStringLiteral("%1%").arg(v));if (!syncing_) setSelfIllumination(v/100.f);});
+    selfShadows_=new QCheckBox(tr("Self shadows"));selfShadows_->setObjectName("selfShadows");selfShadows_->setToolTip(tr("Let the capture's Gaussians cast shadows on each other. Preview only."));layout->addWidget(selfShadows_);
+    connect(selfShadows_,&QCheckBox::toggled,this,[this](bool enabled) {if (syncing_) return;project_.selfShadows=enabled;viewport_->setSelfShadows(enabled);modified();});
     layout->addSpacing(8);
     // Photos: the COLMAP model the capture was trained from.
     layout->addWidget(sectionTitle(tr("PHOTOS (COLMAP)")));
@@ -949,6 +951,8 @@ void PgsWindow::selectLight(int index) {
 void PgsWindow::pushLights() {
     QVector<Viewport::ViewLight> lights;for (int i=0;i<project_.lights.size();++i) lights.append(shownLight(i).view(i==selected_));
     viewport_->setLights(lights,project_.selfIllumination);
+    viewport_->setSelfShadows(project_.selfShadows);
+    if (selfShadows_) {QSignalBlocker blocker(selfShadows_);selfShadows_->setChecked(project_.selfShadows);selfShadows_->setEnabled(bool(capture_));}
     if (selected_>=0) viewport_->setGizmoTarget(shownLight(selected_).transform());
 }
 PgsLight PgsWindow::shownLight(int i) const {

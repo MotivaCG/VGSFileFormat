@@ -4,6 +4,7 @@
 // Part of PGS Editor, under the VGS Editor licence (editor/LICENSE.md).
 
 #include "pgsproject.h"
+#include "lightpresets.h"
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
@@ -139,21 +140,23 @@ QStringList PgsLight::presetNames() {
             QStringLiteral("Disco: turning colours")};
 }
 QVector<PgsLight> PgsLight::preset(int index,const QVector3D &centre,float size) {
+    const int shared=index==0 ? 1 : index==1 ? 2 : index==7 ? 3 : index==4 ? 4 : 0;
+    if (shared) {
+        QVector<PgsLight> result;
+        for (const auto &preset:inspectionPreset(shared,centre,size)) {
+            PgsLight light;light.name=preset.name;light.directional=preset.directional;light.position=preset.position;if (preset.directional) light.setDirection(preset.direction);
+            light.colour=preset.colour;light.intensity=preset.intensity;light.range=preset.range;result.append(light);
+        }
+        return result;
+    }
     const Rig r{centre,std::max(size,0.5f)*0.6f};
     switch (index) {
-    case 0: // a warm street lamp in front at one side, a bluish, barely green night all around the rest
-        return {r.point("Sodium key",QColor(255,150,60),-60,20,2.0f,1.1f),r.point("Teal fill",QColor(30,150,200),55,10,2.2f,1.2f),
-                r.point("Teal rim",QColor(50,175,215),155,30,4.0f)};
-    case 1: return {r.point("Magenta rim",QColor(255,30,200),-105,15,6),r.point("Blue rim",QColor(30,90,255),105,15,8),
-                    r.point("Violet fill",QColor(120,70,255),0,10,0.35f,1.4f)};
     case 2: return {r.point("Red",QColor(255,25,25),-90,5,5),r.point("Cyan",QColor(0,220,255),90,5,4)};
     case 3: return {r.point("Key",QColor(255,236,214),-40,35,2.2f,1.2f),r.point("Fill",QColor(190,210,255),45,10,0.6f,1.2f),
                     r.point("Rim",QColor(255,255,255),170,45,2.5f)};
-    case 4: return {r.sun("Sun",QColor(255,244,229),-35,55,2.5f),r.sun("Sky",QColor(150,190,255),145,35,0.6f)};
     case 5: return {r.sun("Low sun",QColor(255,125,45),70,8,3),r.sun("Dusk sky",QColor(110,120,220),-110,40,0.8f)};
     case 6: return {r.point("Soft left",QColor(255,250,245),-45,20,1,1.3f),r.point("Soft right",QColor(255,250,245),45,20,1,1.3f),
                     r.sun("Top",QColor(255,255,255),0,85,0.5f)};
-    case 7: return {r.point("Green from below",QColor(80,255,100),0,-55,3.5f,0.8f),r.point("Blue back",QColor(50,80,255),180,30,2)};
     case 8: return {r.point("Fire",QColor(255,110,35),20,-20,3.5f,0.8f),r.sun("Moon",QColor(130,160,255),-150,50,0.5f)};
     case 9: {
         // Three colours a third of a turn apart, going round at their own pace.
@@ -175,7 +178,7 @@ QJsonObject PgsProject::json(const QString &projectPath) const {
     QJsonArray files;for (const auto &f:meshFiles) files.append(stored(f,projectPath));
     QJsonObject root{{"format","pgsproject"},{"version",1},{"ply",stored(ply,projectPath)},
         {"colmap",QJsonObject{{"folder",stored(colmap,projectPath)},{"declined",colmapDeclined}}},
-        {"lights",lightArray},{"lightsTurn",QJsonObject{{"seconds",double(rigTurnSeconds)},{"clockwise",rigClockwise}}},{"selfIllumination",double(selfIllumination)},{"estimatedNormals",estimatedNormals},{"fineNormals",fineNormals},
+        {"lights",lightArray},{"lightsTurn",QJsonObject{{"seconds",double(rigTurnSeconds)},{"clockwise",rigClockwise}}},{"selfIllumination",double(selfIllumination)},{"selfShadows",selfShadows},{"estimatedNormals",estimatedNormals},{"fineNormals",fineNormals},
         {"mesh",QJsonObject{{"settings",mesh.json()},{"files",files},{"inputs",meshInputs},{"edited",meshEdited.isEmpty() ? QString() : stored(meshEdited,projectPath)},{"lodsSource",lodsSource}}},
         {"pgs",QJsonObject{{"includeMesh",pgsIncludesMesh},{"mesh",pgsMesh},{"textureSize",pgsTextureSize}}}};
     if (cameraSet) root["camera"]=QJsonObject{{"target",vec(camera.target)},{"yaw",camera.yaw},{"pitch",camera.pitch},{"roll",camera.roll},{"distance",camera.distance},{"orthographic",camera.orthographic}};
@@ -188,6 +191,7 @@ PgsProject PgsProject::fromJson(const QJsonObject &root,const QString &projectPa
     const auto colmap=root.value("colmap").toObject();p.colmap=restored(colmap.value("folder").toString(),projectPath);p.colmapDeclined=colmap.value("declined").toBool();
     for (const auto &l:root.value("lights").toArray()) p.lights.append(PgsLight::fromJson(l.toObject()));
     p.selfIllumination=float(std::clamp(root.value("selfIllumination").toDouble(0.1),0.0,1.0));
+    p.selfShadows=root.value("selfShadows").toBool(false);
     const auto turn=root.value("lightsTurn").toObject();
     // a project saved without it turns as a new capture does: once every 5 s
     p.rigTurnSeconds=float(std::clamp(turn.value("seconds").toDouble(PgsProject{}.rigTurnSeconds),0.0,86400.0));p.rigClockwise=turn.value("clockwise").toBool();

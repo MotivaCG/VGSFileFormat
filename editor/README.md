@@ -489,6 +489,29 @@ configuration in QSettings and stores it in the current project. The panel uses
 its own metadata/processing preset scope, sharing the same folder as the editor.
 Loading a metadata preset does not modify capture or crop transforms.
 
+**Lighting modifier** previews the capture under Original, Drive 1, Drive 2, Horror or Sun,
+using the same preset definitions as PGS Editor. Original adds no light. Self-illumination
+runs from 0% (fully lit) to 100% (captured colour). Lights do not change exported RGB.
+The last enabled Lighting modifier supplies the rig and normal settings for the full timeline.
+F12 adds it; the existing modifier shortcuts keep their assignments.
+
+Stored normals are used unless Recalculate normals is checked; missing normals are generated
+with Fine quality. Smoothing defaults to 4 cm and 20 passes and retains both the observed
+surface direction and boundary anchors. Bake normals prepares the full source on a background
+thread and persists normal fields under the application's cache directory. Completed chunks
+survive cancellation. Source identity, calculation version and smoothing settings identify a
+bake; changing the preset, self-illumination or self shadows keeps it. The field is generated
+on the source before cleaning and transforms, then carried by the same source records during
+preview and VGS/PLY export (with Write normals enabled). The source file remains unchanged.
+Recalculating a lossy bones-and-tracks VGS is not supported; its stored normals can be previewed.
+
+**Self shadows**, off by default, is available in both editors. Rays through the capture's
+anisotropic Gaussians attenuate each light according to opacity; invisible or removed splats
+do not cast. The vertex shader traverses a stackless BVH, retained for static captures while
+lights turn; animated frames rebuild its geometry. A CPU implementation checks the calculation.
+This is an inspection aid with additional playback cost. It affects direct light, so Original
+and 100% self-illumination still show captured colour. The checkbox is saved with the project.
+
 **Normals** stores every splat's outward surface normal in the exported `.vgs`, for renderers
 that light splats (FORMAT.md, Normals): *Yes* (the default) or *No*; the capture panel says
 whether the open capture carries them. They are made as *Fine* below; *Normal*,

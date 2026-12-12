@@ -16,6 +16,7 @@
 #include <thread>
 #include <QFile>
 #include "nativeexport.h"
+#include "lightingnormals.h"
 #include "mintwriter.h"
 #include "loopmorph.h"
 #include "isolation.h"
@@ -491,6 +492,7 @@ static QJsonObject normalsRecord(int mode) {
 }
 // The mode a record names when it is this version's, None otherwise (another method, or none).
 static int normalsMode(const QJsonObject &record) {
+    if (record["sourceField"].toBool()) return CaptureSettings::NormalsNone;
     if (record["version"].toInt()!=gaussiannormals::kNormalsVersion) return CaptureSettings::NormalsNone;
     const auto mode=record["mode"].toString();
     return mode==QLatin1String("FINE") ? CaptureSettings::NormalsFine : mode==QLatin1String("NORMAL") ? CaptureSettings::NormalsNormal : CaptureSettings::NormalsNone;
@@ -521,16 +523,17 @@ static void bakeFrameNormals(vgs::Frame &baked,const Project &project,const Expo
 // moved, turned or evenly scaled (the normals turn with it). False: they are to be computed.
 static bool keptSourceNormals(vgs::Frame &written,const vgs::Frame &source,const std::vector<uint32_t> &kept,const Project &project,double frameRate,int sourceMode) {
     const auto &s=project.captureSettings;
-    if (s.normals==CaptureSettings::NormalsNone || sourceMode<s.normals) return false;
+    if (s.normals==CaptureSettings::NormalsNone || (!project.lighting() && sourceMode<s.normals)) return false;
     if (source.normal.size()!=size_t(source.count)*3 || kept.size()!=size_t(written.count)) return false;
-    if (size_t(std::count(source.active.begin(),source.active.end(),uint8_t(1)))!=size_t(written.count)) return false;
-    if (project.antialiasingBake()>0 || CompiledModifiers(project.modifiersAtFrame(std::round(source.seconds*frameRate))).opacity!=1) return false;
+    if (!project.lighting() && size_t(std::count(source.active.begin(),source.active.end(),uint8_t(1)))!=size_t(written.count)) return false;
+    if (!project.lighting() && (project.antialiasingBake()>0 || CompiledModifiers(project.modifiersAtFrame(std::round(source.seconds*frameRate))).opacity!=1)) return false;
     const QMatrix4x4 model=project.transformAtFrame(source.seconds*frameRate).matrix();
     Matrix linear;for (int i=0;i<3;++i) for (int j=0;j<3;++j) linear(i,j)=model(i,j);
     const double determinant=linear.determinant();
     if (!(determinant>0) || !std::isfinite(determinant)) return false;
-    const Matrix rotation=linear/std::cbrt(determinant);
-    if (!(rotation.transpose()*rotation).isApprox(Matrix::Identity(),1e-4)) return false;
+    Matrix rotation=linear/std::cbrt(determinant);
+    if (project.lighting()) rotation=linear.inverse().transpose();
+    else if (!(rotation.transpose()*rotation).isApprox(Matrix::Identity(),1e-4)) return false;
     written.normal.resize(size_t(written.count)*3);
     for (size_t i=0;i<size_t(written.count);++i) {
         const size_t k=kept[i];
@@ -976,7 +979,11 @@ ExportResult exportCaptureFile(const Project &projectAsGiven,const QString &dest
     // Normals: how they were made, so that a re-export can keep them (normalsRecord). A chunk
     // keeps its source's only when they are as fine or finer, so the mode asked for holds for all.
     const bool normals=s.normals!=CaptureSettings::NormalsNone && !mintOutput;
-    if (normals) provenance["normals"]=normalsRecord(s.normals);
+    if (normals) {
+        auto record=normalsRecord(s.normals);
+        if (const auto *l=inputProject.lighting()) {record["sourceField"]=true;record["radius"]=l->normalRadius;record["passes"]=l->normalPasses;}
+        provenance["normals"]=record;
+    }
     const auto sourceNormals=normalsMode(provenance["sourceMetadata"].toObject()["normals"].toObject());
     const bool keepSourceNormals=normals && native && sourceNormals>=s.normals;
     options.extras.erase(std::remove_if(options.extras.begin(),options.extras.end(),[](const auto &e) {return e.type==vgs::MetadataExtra2;}),options.extras.end());
@@ -1026,10 +1033,14 @@ ExportResult exportCaptureFile(const Project &projectAsGiven,const QString &dest
     std::atomic<int> normalsKept{0},normalsComputed{0};
     // Each chunk's normals tied to those of the chunk before where they meet (addNormals).
     NormalsChain normalsChain;
+    std::unique_ptr<LightingNormals> lightingNormals;
+    if (inputProject.lighting() && normals) lightingNormals=std::make_unique<LightingNormals>(inputProject);
     auto withNormals=[&](size_t index,vgs::DecodedChunk chunk,bool geometryKept=false) {
         if (!normals) return chunk;
+        if (lightingNormals && hasNormals(chunk)) {++normalsKept;publishNormals(normalsChain,index);return chunk;}
         if (geometryKept && keepSourceNormals && hasNormals(chunk)) {++normalsKept;publishNormals(normalsChain,index);return chunk;}
-        addNormals(chunk,normalsVisibility(s),innerProgress,&normalsChain,index);++normalsComputed;
+        const auto *l=inputProject.lighting();
+        addNormals(chunk,normalsVisibility(s),innerProgress,&normalsChain,index,l ? float(l->normalRadius) : .04f,l ? l->normalPasses : 20);++normalsComputed;
         return chunk;
     };
     // The Loop morph: fitted once here for the End and Start frames as the modifiers above it
@@ -1100,6 +1111,7 @@ ExportResult exportCaptureFile(const Project &projectAsGiven,const QString &dest
                 setNativeShDegree(chunk,sourceDegree,degree);
             }
             if (nativeMint && !sourceDegree && degree) setNativeShDegree(chunk,0,degree);
+            if (lightingNormals) lightingNormals->apply(chunk,plan.sourceIndex,ply ? &plyOrder : nullptr,innerProgress);
             // The world at every sample: the editor's transform over whatever motion the
             // source already had. What is baked is taken back out, and the rest is stored.
             const auto sourceMotion=takeMotionSamples(chunk);
@@ -1167,6 +1179,7 @@ ExportResult exportCaptureFile(const Project &projectAsGiven,const QString &dest
         if (ply) {frame=ply->frame(seconds,true);sourceChunk=ply->chunkAt(seconds);}
         else if (mint) {MintFrame decoded;if (!mint->decode(seconds,&decoded,true,&error)) throw std::runtime_error(error.toStdString());frame=copyFrame(decoded);sourceChunk=size_t(decoded.chunkIndex);}
         else {frame=copyFrame(capture->setTime(seconds,true));sourceChunk=capture->chunkAt(seconds);}
+        if (lightingNormals) lightingNormals->apply(frame,sourceChunk,innerProgress);
         std::vector<uint8_t> keepMask;const std::vector<uint8_t> *pruned=nullptr;
         const CompiledModifiers frameStack(timedRemoval ? inputProject.modifiersAtFrame(first+int(index)) : QVector<Modifier>{});
         const auto &prunes=timedRemoval ? frameStack.prunes : pruneFilters;const auto &erasing=timedRemoval ? frameStack : handErased;
@@ -1181,12 +1194,15 @@ ExportResult exportCaptureFile(const Project &projectAsGiven,const QString &dest
             if (keepMask.empty()) keepMask=erase;else for (size_t i=0;i<keepMask.size() && i<erase.size();++i) keepMask[i]&=erase[i];
         }
         if (!keepMask.empty()) pruned=&keepMask;
+        std::vector<uint32_t> normalRecords;
         auto baked=[&] {
-            if (!animated && !animatedCrops) return baker.bake(frame,innerProgress,pruned);
+            if (!animated && !animatedCrops) return baker.bake(frame,innerProgress,pruned,lightingNormals ? &normalRecords : nullptr);
             Project pose=project;if (animated) pose.transform=inputProject.transformAtFrame(first+int(index));
-            pose.modifiers=inputProject.modifiersAtFrame(first+int(index));return Baker(pose,degree,cachedVisibility,rate).bake(frame,innerProgress,pruned);}();
+            pose.modifiers=inputProject.modifiersAtFrame(first+int(index));return Baker(pose,degree,cachedVisibility,rate).bake(frame,innerProgress,pruned,lightingNormals ? &normalRecords : nullptr);}();
         if (!writing) {result.kept+=baked.count;result.removed+=std::count(frame.active.begin(),frame.active.end(),uint8_t(1))-baked.count;}
-        return withNormals(index,packFrame(std::move(baked),degree));
+        if (lightingNormals) keptSourceNormals(baked,frame,normalRecords,inputProject,rate,CaptureSettings::NormalsFine);
+        auto packed=packFrame(baked,degree);if (lightingNormals && !baked.normal.empty()) setFrameNormals(packed,baked);
+        return withNormals(index,std::move(packed));
     };
     auto sink=[&](uint64_t offset,const uint8_t *data,size_t count) {
         if (!temporary.seek(qint64(offset)) || temporary.write(reinterpret_cast<const char *>(data),qint64(count))!=qint64(count)) throw std::runtime_error(temporary.errorString().toStdString());
@@ -1380,6 +1396,10 @@ public:
         QString error;int chunk=0;double chunkStart=0,chunkEnd=0;
         const double at=std::min(seconds,duration-1e-7);
         auto frame=raw(at,&chunk,&chunkStart,&chunkEnd);
+        if (project_.lighting() && project_.captureSettings.normals) {
+            if (!lightingNormals_) lightingNormals_=std::make_unique<LightingNormals>(project_);
+            lightingNormals_->apply(frame,size_t(chunk),progress_);
+        }
         keep->clear();
         // With a Prune or Erase on part of the timeline, the frame's own stack decides.
         const CompiledModifiers stack(project_.hasTimedRemoval() ? project_.modifiersAtFrame(std::lround(at*rate)) : project_.modifiers);
@@ -1415,6 +1435,7 @@ private:
     std::set<QString> sourceFiles_;
     const Project &project_;ExportProgress progress_;QVector<PruneFilter> prunes_;
     std::unique_ptr<MintFile> mint_;std::unique_ptr<FileSource> source_;std::unique_ptr<vgsdec::Capture> capture_;std::unique_ptr<PlySequence> ply_;
+    std::unique_ptr<LightingNormals> lightingNormals_;
     bool antialiased_=true;std::map<std::pair<int,QString>,std::vector<uint8_t>> pruned_;
 };
 }

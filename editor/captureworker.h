@@ -198,6 +198,7 @@ signals:
     void cacheFinished(int done,int total,bool limited,QString error,quint64 generation,quint64 request);
     void cacheReduced(quint64 generation);
     void cacheComputing(int groups,quint64 generation,quint64 revision);
+    void normalsProgress(QString message);
     void cacheStateReady(PreviewCacheState state,quint64 generation);
 private:
     class FileSource;
@@ -208,7 +209,10 @@ private:
     // bytes it reads, so that it goes first.
 #ifndef VGS_VIEWER
     std::unique_ptr<class PackedChunkSource> displaySource_;
+    std::unique_ptr<class LightingNormals> lightingNormals_;
+    QByteArray lightingNormalsKey_;
 #endif
+    bool previewNormals_=false;
     bool packedDisplay_=false,packedDisplayFailed_=false;
     void attachPacked(RenderFrame &out,const Project &project);
     // Whether the frame at that time will be drawn packed: playing, and its chunk is packed.

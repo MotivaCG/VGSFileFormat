@@ -21,6 +21,9 @@
 #include "mintwriter.h"
 #include "nativeexport.h"
 #include "captureworker.h"
+#include "lightingnormals.h"
+#include "lightpresets.h"
+#include "splatselfshadow.h"
 #include <Eigen/Geometry>
 #include <QTemporaryDir>
 #include <QSignalSpy>
@@ -993,6 +996,81 @@ private slots:
             QObject::connect(&worker,&CaptureWorker::opened,[&](CaptureInfo i,FramePtr,quint64) {info=i;done=true;});worker.open(path,1,false);return done ? int(info.antialiased) : -1;};
         QCOMPARE(opened(fromPlain),0);QCOMPARE(opened(viaMint),1);QCOMPARE(opened(kept),1);QCOMPARE(opened(mint),1);
         if (!qEnvironmentVariable("CHECK_VGS").isEmpty()) for (const auto &path:qEnvironmentVariable("CHECK_VGS").split(';')) qInfo("%s: antialiased %d",qPrintable(QFileInfo(path).fileName()),opened(path));
+    }
+    void lightingModifierPersistsAndKeepsBakeIndependentOfLights() {
+        QTemporaryDir dir;Project p;p.asset=dir.filePath("source.vgs");ballFile(p.asset,80);p.modifiers.clear();
+        Modifier m;m.id=Project::newId();m.name="Lighting";m.type=ModifierType::Lighting;m.lightingPreset=3;m.selfIllumination=.42;m.recalculateNormals=true;p.modifiers.append(m);
+        QString error;Project read;QVERIFY2(Project::fromJson(p.json({}),{},&read,&error),qPrintable(error));
+        QVERIFY(read.lighting());QCOMPARE(read.lighting()->lightingPreset,3);QCOMPARE(read.lighting()->selfIllumination,.42);QCOMPARE(read.lighting()->normalPasses,20);
+        const auto key=LightingNormals::key(p);p.modifiers[0].lightingPreset=0;p.modifiers[0].selfIllumination=1;QCOMPARE(LightingNormals::key(p),key);
+        p.modifiers[0].selfShadows=true;QCOMPARE(LightingNormals::key(p),key);
+        p.modifiers[0].normalRadius=.06;QVERIFY(LightingNormals::key(p)!=key);
+        QCOMPARE(inspectionPresetNames().size(),5);QVERIFY(inspectionPreset(0,{},1).empty());QCOMPARE(inspectionPreset(4,{},1).size(),2);
+        for (const auto &light:inspectionPreset(4,{},1)) QVERIFY(light.directional);
+        m.id=Project::newId();m.lightingPreset=2;p.modifiers.append(m);QCOMPARE(p.lighting()->lightingPreset,2);p.modifiers.back().enabled=false;QCOMPARE(p.lighting()->lightingPreset,0);
+    }
+    void selfShadowsRespectGaussianOpacityLightDistanceAndVisibility() {
+        RenderFrame f;f.records.resize(3);f.normals={0,0,1, 0,0,1, 0,0,1};
+        for (size_t i=0;i<3;++i) {
+            auto &r=f.records[i];r.position[0]=i==2 ? .5f : 0;r.position[2]=i==1 ? .5f : 0;r.rotation[3]=1;
+            r.scale[0]=r.scale[1]=.08f;r.scale[2]=.001f;r.color[3]=.9f;
+            PointVertex p{};std::copy_n(r.position,3,p.position);p.id=float(i);f.points.push_back(p);
+        }
+        PresetLight sun;sun.directional=true;sun.direction={0,0,-1};SplatSelfShadow shadows;CompiledModifiers modifiers(QVector<Modifier>{});
+        shadows.build(f,{},modifiers);const auto shade=shadows.evaluate({sun},{});
+        QVERIFY(shade[0]<.15f);QVERIFY(shade[8]>.99f);QVERIFY(shade[16]>.99f);
+        PresetLight point;point.position={0,0,.25f};QVERIFY(shadows.evaluate({point},{})[0]>.99f);point.position.setZ(1);QVERIFY(shadows.evaluate({point},{})[0]<.15f);
+        f.records[1].color[3]=.25f;shadows.build(f,{},modifiers);const auto transparent=shadows.evaluate({sun},{});QVERIFY(transparent[0]>.74f && transparent[0]<.77f);
+        f.points[1].modifierVisibility=0;shadows.build(f,{},modifiers);QVERIFY(shadows.evaluate({sun},{})[0]>.99f);
+    }
+    void lightingNormalBakeMatchesPreviewAndExport_data() {
+        QTest::addColumn<QString>("format");for (const auto &format:{"vgs","mint","ply","ply-stored"}) QTest::newRow(format)<<QString(format);
+    }
+    void lightingNormalBakeMatchesPreviewAndExport() {
+        QFETCH(QString,format);QTemporaryDir dir;Project p;p.asset=dir.filePath("source.vgs");ballFile(p.asset,180);p.modifiers.clear();p.out=1./25;
+        if (format=="mint") {const auto path=dir.filePath("source.mint");exportCaptureFile(p,path);p.asset=path;}
+        if (format.startsWith("ply")) {
+            auto source=vgsdec::Capture::openFile(p.asset.toStdString());const auto &raw=source.setTime(0,true);vgs::Frame frame;
+            frame.count=raw.splatCount;frame.position.assign(raw.positions,raw.positions+frame.count*3);frame.rotation.assign(raw.rotations,raw.rotations+frame.count*4);frame.scale.assign(raw.scales,raw.scales+frame.count*3);
+            frame.opacity.assign(raw.opacities,raw.opacities+frame.count);frame.colorDc.assign(raw.colors,raw.colors+frame.count*3);frame.active.assign(frame.count,1);
+            if (format=="ply-stored") {frame.normal.assign(frame.count*3,0.f);for (size_t i=0;i<frame.count;++i) frame.normal[i*3+2]=1;}
+            p.asset=dir.filePath("source.ply");writePly(frame,p.asset);p.out=0;
+        }
+        Modifier light;light.id=Project::newId();light.name="Lighting";light.type=ModifierType::Lighting;light.lightingPreset=4;light.recalculateNormals=format!="ply-stored";p.modifiers.append(light);
+        bool computed=false;LightingNormals bake(p);bake.bake([&](int,const QString &message) {computed|=message.contains("Computing normals");return true;});QCOMPARE(computed,format!="ply-stored");
+        CaptureWorker worker;FramePtr shown;QString failure;
+        connect(&worker,&CaptureWorker::decoded,[&](FramePtr f,quint64) {shown=f;});connect(&worker,&CaptureWorker::failed,[&](const QString &e,quint64,bool) {failure=e;});
+        worker.open(p.asset,1,false);worker.decode(0,1,false,p);QVERIFY2(failure.isEmpty(),qPrintable(failure));QVERIFY(shown);QCOMPARE(shown->normals.size(),shown->records.size()*3);
+        RenderFrame warm=*shown;warm.normals.clear();LightingNormals reopened(p);bool recomputed=false;
+        reopened.apply(warm,[&](int,const QString &message) {recomputed|=message.contains("Computing normals");return true;});QVERIFY(!recomputed);QVERIFY(warm.normals==shown->normals);
+        const auto output=dir.filePath("lit.vgs");exportCaptureFile(p,output);auto result=vgsdec::Capture::openFile(output.toStdString());const auto &decoded=result.setTime(0,false);
+        QCOMPARE(decoded.splatCount,quint64(shown->records.size()));QVERIFY(decoded.normals);
+        for (size_t i=0;i<shown->records.size();++i) {
+            const auto &r=shown->records[i];const Eigen::Vector3f before(shown->normals.data()+i*3),after(decoded.normals+i*3);
+            QVERIFY2(before.dot(after)>.999f,"Export must reuse the preview normal field.");
+            for (int c=0;c<3;++c) QVERIFY(std::abs(decoded.positions[i*3+c]-r.position[c])<.0001f);
+        }
+        if (format=="vgs") {
+            // Seeking into a later chunk first uses the same predecessor anchors as playback.
+            worker.decode(1./25,1,false,p);QVERIFY2(failure.isEmpty(),qPrintable(failure));RenderFrame later=*shown;later.normals.clear();
+            LightingNormals seek(p);seek.apply(later);QVERIFY(later.normals==shown->normals);
+            p.transform.scale={1.5f,.7f,1};const auto ply=dir.filePath("scaled.ply");exportFramePly(p,0,ply);PlySequence exported(ply);const auto scaled=exported.frame(0,false);
+            QVERIFY(!scaled.normal.empty());QCOMPARE(scaled.count,decoded.splatCount);
+            for (size_t i=0;i<scaled.count;++i) {
+                Eigen::Vector3f expected(decoded.normals[i*3]/1.5f,decoded.normals[i*3+1]/.7f,decoded.normals[i*3+2]);expected.normalize();
+                QVERIFY(expected.dot(Eigen::Vector3f(scaled.normal.data()+i*3))>.9999f);
+            }
+        }
+    }
+    void lightingNormalBakeResumesAfterCancellation() {
+        QTemporaryDir dir;Project p;p.asset=dir.filePath("source.vgs");ballFile(p.asset,100);p.modifiers.clear();
+        Modifier light;light.id=Project::newId();light.name="Lighting";light.type=ModifierType::Lighting;light.recalculateNormals=true;p.modifiers.append(light);
+        bool cancelled=false;try {LightingNormals bake(p);bake.bake([](int percent,const QString &) {return percent<50;});} catch (const std::exception &) {cancelled=true;}
+        QVERIFY(cancelled);bool recomputedFirst=false,second=false;int currentChunk=-1;LightingNormals resumed(p);
+        resumed.bake([&](int,const QString &message) {
+            if (message=="Normals: chunk 1 / 2") currentChunk=0;if (message=="Normals: chunk 2 / 2") currentChunk=1;
+            if (message.contains("Computing normals")) {recomputedFirst|=currentChunk==0;second|=currentChunk==1;}return true;
+        });QVERIFY(!recomputedFirst);QVERIFY(second);
     }
     void normalHarmonizationPreservesCurvatureWhileDenoising() {
         // A curved strip with alternating 8-degree estimation noise. Unconstrained repeated

@@ -437,6 +437,7 @@ MainWindow::MainWindow(QWidget *parent,const QString &presetDirectory,const QStr
     // than uploaded whole (CaptureWorker::setPackedDisplay). VGS_EDITOR_FLOATS=1 turns it off.
     worker_->setPackedDisplay(!qEnvironmentVariableIsSet("VGS_EDITOR_FLOATS"));
     worker_->moveToThread(&thread_);
+    connect(worker_,&CaptureWorker::normalsProgress,this,[this](const QString &message) {viewport_->setBusyText(message);});
     connect(&thread_, &QThread::finished, worker_, &QObject::deleteLater);
     connect(this, &MainWindow::openRequested, worker_, &CaptureWorker::openSourceRequest);
     connect(worker_,&CaptureWorker::sourceProgress,this,[this](int done,int total,const QString &,quint64 gen,quint64 request) {
@@ -1104,6 +1105,7 @@ void MainWindow::buildUi() {
     connect(colourRecoverSkin_,&QCheckBox::toggled,this,[colourChanged](bool) {colourChanged();});
     connect(colourRemoveFringe_,&QCheckBox::toggled,this,[colourChanged](bool) {colourChanged();});
     connect(colourDespill_,&QComboBox::activated,this,[colourChanged](int) {colourChanged();});
+    buildLightingUi(side);
     // Erase: pick splats with a brush or a lasso; they are removed, chunk by chunk.
     eraseProperties_=new QGroupBox(tr("Eraser"));eraseProperties_->setObjectName("eraseModifierProperties");auto *eraseForm=new QFormLayout(eraseProperties_);
     eraseProperties_->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Maximum);
@@ -1487,8 +1489,8 @@ void MainWindow::buildUi() {
 void MainWindow::syncModifiers() {
     // A Loop morph's frames are drawn with what is below it; the frames it morphs, above it,
     // are decided in the worker.
-    syncViewportPose();modifierPanel_->setProject(project_);syncAudio();
-    const CompiledModifiers compiled(project_);const bool purge=!compiled.isolations.isEmpty() || !compiled.prunes.isEmpty() || !compiled.erased.empty() || compiled.despillPreview || project_.loopMorph();
+    syncViewportPose();modifierPanel_->setProject(project_);syncAudio();syncLighting();
+    const CompiledModifiers compiled(project_);const bool purge=!compiled.isolations.isEmpty() || !compiled.prunes.isEmpty() || !compiled.erased.empty() || compiled.despillPreview || project_.loopMorph() || project_.lighting();
     QJsonObject state;if (purge) state={{"modifiers",project_.modifierJson()},{"transform",project_.json({})["transform"]},{"processing",project_.captureSettings.json()},{"cropEditing",viewport_->cropEditing()},{"selected",eraseEditing_ ? project_.selectedModifier : QString()},{"eraseEditing",eraseEditing_}};
     if (state!=processingState_ || project_.previewMorphKey.isEmpty()) {
         const auto oldVisibility=project_.previewVisibilityKeys;const auto oldMorph=project_.previewMorphKey,oldColour=project_.previewColourKey;
@@ -1509,6 +1511,7 @@ void MainWindow::showWalkSpeed(const Modifier &m) {
 void MainWindow::revealModifierProperties() {
     QTimer::singleShot(0,this,[this] {
         const auto *m=std::as_const(project_).modifier();auto *scroll=findChild<QScrollArea *>("toolsScrollArea");if (!m || !scroll) return;
+        if (m->type==ModifierType::Lighting) {scroll->ensureWidgetVisible(lightingProperties_,0,12);return;}
         QWidget *panel=m->type==ModifierType::AnimateTransform ? static_cast<QWidget *>(animationProperties_) : m->type==ModifierType::PurgeIsolated ? isolationProperties_ : m->type==ModifierType::Walk ? walkProperties_ : m->type==ModifierType::BakeAntialiasing ? bakeProperties_ : m->type==ModifierType::PruneLowContribution ? pruneProperties_ : m->type==ModifierType::Audio ? audioProperties_ : m->type==ModifierType::Colour ? colourProperties_ : m->type==ModifierType::Erase ? eraseProperties_ : m->type==ModifierType::LoopMorph ? morphProperties_ : m->type==ModifierType::Crop ? cropProperties_ : greenProperties_;
         scroll->ensureWidgetVisible(panel,0,12);
     });

@@ -25,6 +25,7 @@
 #include <QJsonDocument>
 #ifndef VGS_VIEWER // the viewer never despills, and must not link the export (it carries the encoder)
 #include "exportcapture.h"
+#include "lightingnormals.h"
 #endif
 #include <QFile>
 #include <QFileInfo>
@@ -147,6 +148,9 @@ void CaptureWorker::trimFramePool() {
     if (bytes>budget) morphScratch_={};
 }
 void CaptureWorker::clear() {
+#ifndef VGS_VIEWER
+    lightingNormals_.reset();lightingNormalsKey_.clear();
+#endif
     memoryTimer_->stop();clearColours();
 #ifndef VGS_VIEWER
     ply_.reset();
@@ -221,6 +225,7 @@ void CaptureWorker::prefetchMint(int chunk,bool later) {
     mint_->prefetchChunk(chunk,later);mintPrefetched_={mintPrefetched_[1],chunk};
 }
 bool CaptureWorker::displaysPacked(double time,const Project &project) {
+    if (const auto *l=project.lighting();l && l->lightingPreset!=0) return false;
 #ifndef VGS_VIEWER
     if (!packedDisplay_ || packedDisplayFailed_ || !displaySource_ || !project.previewPlaying || ply_ || project.inMorph(time,info_.fps)) return false;
     const double t=std::clamp(time,0.0,std::max(0.0,info_.duration-1e-7));
@@ -238,6 +243,7 @@ void CaptureWorker::resetDisplaySource() {
 // A frame of setPackedDisplay: its chunk packed (if it is by now; never waited for), the shared
 // tables at its instant, and what the modifiers left of it.
 void CaptureWorker::attachPacked(RenderFrame &out,const Project &project) {
+    if (const auto *l=project.lighting();l && l->lightingPreset!=0) return;
 #ifndef VGS_VIEWER
     // A lossy capture's packed attributes are bones and tracks, which the packed shader does
     // not evaluate: it is drawn the floats way.
@@ -553,6 +559,7 @@ FramePtr CaptureWorker::frame(double time, bool includeSh) {
         plyFrame=ply_->frame(time,includeSh);const auto &f=plyFrame;
         p=f.position.data();r=f.rotation.data();s=f.scale.data();c=f.colorDc.data();o=f.opacity.data();a=f.active.data();count=f.count;
         sh=f.shRest.empty() ? nullptr : f.shRest.data();coefficients=f.shCoefficients;chunkIndex=size_t(f.chunkIndex);
+        if (previewNormals_) out->normals=f.normal;
     } else
 #endif
     if (mint_) {
@@ -570,6 +577,7 @@ FramePtr CaptureWorker::frame(double time, bool includeSh) {
         o = f.opacities; a = f.active; count = f.splatCount;
         sh = f.sphericalHarmonics; coefficients = sh ? f.shCoefficients : 0;
         chunkIndex = f.chunkIndex;
+        if (previewNormals_ && f.normals) out->normals.assign(f.normals,f.normals+size_t(count)*3);
     }
     if (count > 10000000) throw std::runtime_error("The capture exceeds the limit of 10 million Gaussian records per frame.");
     out->sourceMs=timer.nsecsElapsed()/1e6;
@@ -720,6 +728,9 @@ void CaptureWorker::open(const QString &path, quint64 generation, bool sh) {
         ply_=std::move(candidate.ply_);
 #endif
         framePool_={};clearColours();dependencyRevision_=0;dependencyMorphKey_.clear();info_ = candidate.info_; generation_ = generation; pruneScores_.clear(); morph_.reset();morphScratch_={}; morphKey_.clear(); clearVisibility();
+#ifndef VGS_VIEWER
+        lightingNormals_.reset();lightingNormalsKey_.clear();
+#endif
         {const QFileInfo file(path);std::lock_guard<std::mutex> lock(exportStore_->mutex);exportStore_->asset=file.canonicalFilePath();exportStore_->fileSize=file.size();exportStore_->modified=file.lastModified().toMSecsSinceEpoch();}
         memoryTimer_->start();relieveMemoryPressure();
         packedVgs_.reset();packedSource_.reset();packedCurrent_.reset();packedAhead_.reset();packedUnsupported_=false;
@@ -752,6 +763,7 @@ void CaptureWorker::decode(double time, quint64 generation, bool sh,Project proj
         }
 #endif
         previewPlaying_=project.previewPlaying;
+        previewNormals_=project.lighting()!=nullptr;
         // A chunk entered by a seek: the rest of it is read while this frame decodes.
         if (mint_) prefetchMint(mint_->chunkIndexAt(time),false);
         FramePtr out=packedFrame(time);
@@ -767,6 +779,15 @@ void CaptureWorker::decode(double time, quint64 generation, bool sh,Project proj
             attachPacked(*out,project);
             if (omitSh && !out->packed) {out=evaluate(time,sh,project);attachPacked(*out,project);}
         }
+#ifndef VGS_VIEWER
+        if (const auto *l=project.lighting();l && (l->lightingPreset!=0 || l->recalculateNormals) && out->chunkIndex!=RenderFrame::MorphChunk) {
+            const auto signature=QByteArray::number(l->normalRadius,'g',17)+":"+QByteArray::number(l->normalPasses)+":"+QByteArray::number(l->recalculateNormals);
+            if (!lightingNormals_ || lightingNormalsKey_!=signature) {lightingNormals_=std::make_unique<LightingNormals>(project);lightingNormalsKey_=signature;}
+            try {lightingNormals_->apply(*out,[&](int,const QString &message) {emit normalsProgress(message);return true;});}
+            catch (...) {emit normalsProgress({});throw;}
+            emit normalsProgress({});
+        }
+#endif
         emit decoded(out,generation);emit decodedRequest(out,generation,request_);
         // Decode the next VGS chunk in small pieces while this one is on screen.
         // Both the viewer and editor use this worker; doing it here keeps a chunk

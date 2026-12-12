@@ -113,6 +113,8 @@ public:
         const int xyz[]={index("x"),index("y"),index("z")},dc[]={index("f_dc_0"),index("f_dc_1"),index("f_dc_2")};
         const int rgb[]={index("red"),index("green"),index("blue")},scale[]={index("scale_0"),index("scale_1"),index("scale_2")};
         const int rot[]={index("rot_0"),index("rot_1"),index("rot_2"),index("rot_3")},opacity=index("opacity");
+        const int normals[]={index("nx"),index("ny"),index("nz")};const bool hasNormals=normals[0]>=0 && normals[1]>=0 && normals[2]>=0;
+        if (hasNormals) f.normal.assign(count*3,0.f);bool anyNormal=false;
         std::vector<int> rest;for (int i=0;i<coefficients*3;++i) rest.push_back(index("f_rest_"+QByteArray::number(i)));
         for (size_t row=0;row<count;++row) {
             const double visibility=opacity<0 ? 1. : 1/(1+std::exp(-value(row,opacity)));
@@ -130,9 +132,13 @@ public:
                 fail(QStringLiteral("%1: non-finite vertex in row %2.").arg(file.fileName()).arg(row));
             if (!std::isfinite(f.opacity[row])) fail("Invalid PLY opacity.");
             f.active[row]=f.opacity[row]>1.f/255 && std::max({f.scale[row*3],f.scale[row*3+1],f.scale[row*3+2]})>1e-4f;
+            if (hasNormals) {
+                double length=0;for (int c=0;c<3;++c) {const double n=value(row,normals[c]);if (!std::isfinite(n)) fail("Non-finite PLY normal.");f.normal[row*3+c]=float(n);length+=n*n;}
+                if (length>1e-20) {for (int c=0;c<3;++c) f.normal[row*3+c]/=float(std::sqrt(length));anyNormal=true;}
+            }
         }
         for (float v:f.shRest) if (!std::isfinite(v)) fail("Non-finite PLY SH coefficient.");
-        return f;
+        if (!anyNormal) f.normal.clear();return f;
     }
 private: bool breakElement_=false;
 };
@@ -316,10 +322,12 @@ vgs::Frame PlySequence::frame(double seconds,bool sh) {
     vgs::Frame out;out.seconds=seconds;out.chunkIndex=int(ci);out.sampleIndex=index-d->chunks[qsizetype(ci)].first;out.count=identities.size();out.shCoefficients=sh ? (d->degree==3 ? 15 : d->degree==2 ? 8 : d->degree==1 ? 3 : 0) : 0;
     budget((out.count+input.count)*(64+quint64(out.shCoefficients*12)));
     const size_t n=size_t(out.count);out.position.resize(n*3);out.rotation.resize(n*4);out.scale.resize(n*3);out.colorDc.resize(n*3);out.opacity.resize(n);out.active.resize(n);out.shRest.resize(n*size_t(out.shCoefficients)*3);
+    if (!input.normal.empty()) out.normal.resize(n*3);
     for (size_t i=0;i<n;++i) {const auto &r=identities[i];const size_t row=r.row;out.active[i]=index>=r.first && index<=r.last;
         if (row>=input.count) fail("The PLY row population changed after import. Reimport the sequence.");
         std::copy_n(input.position.data()+row*3,3,out.position.data()+i*3);std::copy_n(input.rotation.data()+row*4,4,out.rotation.data()+i*4);
         std::copy_n(input.scale.data()+row*3,3,out.scale.data()+i*3);std::copy_n(input.colorDc.data()+row*3,3,out.colorDc.data()+i*3);out.opacity[i]=out.active[i] ? input.opacity[row] : 0;
+        if (!out.normal.empty()) std::copy_n(input.normal.data()+row*3,3,out.normal.data()+i*3);
         for (int k=0;k<input.shCoefficients*3;++k) out.shRest[i*size_t(out.shCoefficients)*3+size_t(k)]=input.shRest[row*size_t(input.shCoefficients)*3+size_t(k)];
     }
     return out;

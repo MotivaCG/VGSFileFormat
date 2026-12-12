@@ -64,7 +64,7 @@ struct CropVolume {
     bool contains(const QVector3D &worldPosition) const;
 };
 Q_DECLARE_METATYPE(CropVolume)
-enum class ModifierType { Crop, RemoveGreen, AnimateTransform, PurgeIsolated, Walk, BakeAntialiasing, PruneLowContribution, Audio, Colour, Erase, LoopMorph };
+enum class ModifierType { Crop, RemoveGreen, AnimateTransform, PurgeIsolated, Walk, BakeAntialiasing, PruneLowContribution, Audio, Colour, Erase, LoopMorph, Lighting };
 // The kinds that remove splats. A Loop morph splits them: those above it shape the End and
 // Start frames it morphs, those below it apply to its frames. Every other kind applies to
 // every frame wherever it is in the stack.
@@ -177,6 +177,14 @@ struct Modifier {
     // The world-space size every splat is widened by: the renderer's 0.3 px^2 low-pass,
     // as a distance at bakeDistance.
     double bakeSize() const;
+    // Preview lights never change captured colours. The last enabled Lighting modifier
+    // supplies the rig and the normal field used by preview and export.
+    int lightingPreset = 0; // Original, Drive 1, Drive 2, Horror, Sun
+    double selfIllumination = 0.1;
+    double normalRadius = 0.04; // metres
+    int normalPasses = 20;
+    bool recalculateNormals = false;
+    bool selfShadows = false;
     // Loop morph: frames added after End, `morphSeconds` long, that carry the capture back
     // to Start so a loop has no jump, guided by the markers. Negative, the morph overlaps the
     // range's last frames instead: the capture plays on and takes the correction on gradually,
@@ -196,7 +204,7 @@ struct Modifier {
     // track of its own.
     QString track;
     QString trackId() const { return track.isEmpty() ? id : track; }
-    static bool timed(ModifierType type) { return type!=ModifierType::LoopMorph && type!=ModifierType::Walk && type!=ModifierType::BakeAntialiasing; }
+    static bool timed(ModifierType type) { return type!=ModifierType::LoopMorph && type!=ModifierType::Walk && type!=ModifierType::BakeAntialiasing && type!=ModifierType::Lighting; }
     static bool fades(ModifierType type) { return type==ModifierType::Colour || type==ModifierType::Audio; }
     // It acts on only part of the timeline, or fades.
     bool ranged() const { return timed(type) && (start>=0 || end>=0); }
@@ -214,6 +222,7 @@ struct Project {
     QString selectedModifier;
     Modifier *modifier();
     const Modifier *modifier() const;
+    const Modifier *lighting() const;
     CropVolume &crop(); // Selected crop properties; never used to evaluate the stack.
     const CropVolume &crop() const;
     QJsonArray modifierJson() const;

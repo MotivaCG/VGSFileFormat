@@ -9,6 +9,7 @@
 // Other uses require prior written authorisation, subject to mandatory law.
 
 #include "viewport.h"
+#include "splatselfshadow.h"
 #include "pointvisibility.h"
 #include <limits>
 #include "viewcube.h"
@@ -72,13 +73,54 @@ uniform vec4 lightColour[8];   // rgb: colour times intensity; a: a point light'
 uniform float selfIllumination;
 uniform samplerBuffer normalData; // xyz per record
 uniform bool hasNormals;
+uniform bool useSelfShadows;
+uniform samplerBuffer selfShadowNodes;
+uniform samplerBuffer selfShadowSplats;
+uniform int selfShadowNodeCount;
+uniform mat4 shadowToCapture;
+uniform float shadowBias;
+float shadowVisibility(vec3 normal,int light) {
+    vec3 offset=mat3(shadowToCapture)*normal*shadowBias;
+    vec3 origin=position+offset;
+    vec3 ray=lightPosition[light].w>0.5 ? mat3(shadowToCapture)*(-normalize(lightPosition[light].xyz))
+        : (shadowToCapture*vec4(lightPosition[light].xyz,1)).xyz-origin;
+    float rayLength=length(ray);if(rayLength<1e-8) return 1.0;ray/=rayLength;
+    float end=lightPosition[light].w>0.5 ? 1e20 : rayLength;
+    float bias=max(1e-6,length(offset)*0.25),visibility=1.0;int node=0;
+    // Preorder escape links avoid a per-invocation stack, including at a missed subtree.
+    while(node<selfShadowNodeCount && visibility>0.02) {
+        vec4 lo=texelFetch(selfShadowNodes,node*2),hi=texelFetch(selfShadowNodes,node*2+1);
+        float begin=0.0,finish=end;bool hit=all(greaterThanEqual(hi.xyz,lo.xyz));
+        for(int axis=0;axis<3;++axis) {
+            if(abs(ray[axis])<1e-12) {if(origin[axis]<lo[axis] || origin[axis]>hi[axis]) hit=false;}
+            else {float a=(lo[axis]-origin[axis])/ray[axis],b=(hi[axis]-origin[axis])/ray[axis];begin=max(begin,min(a,b));finish=min(finish,max(a,b));}
+        }
+        hit=hit && finish>=begin;
+        if(!hit) {node=int(lo.w);continue;}
+        if(hi.w==0.0) {++node;continue;}
+        int first=int(hi.w)-1;
+        for(int i=0;i<8 && visibility>0.02;++i) {
+            int base=(first+i)*4;vec4 centre=texelFetch(selfShadowSplats,base);
+            if(centre.w<2.0/255.0) continue;
+            vec4 r0=texelFetch(selfShadowSplats,base+1);if(r0.w==sourceId) continue;
+            vec3 r1=texelFetch(selfShadowSplats,base+2).xyz,r2=texelFetch(selfShadowSplats,base+3).xyz;
+            vec3 relative=origin-centre.xyz,o=vec3(dot(r0.xyz,relative),dot(r1,relative),dot(r2,relative));
+            vec3 v=vec3(dot(r0.xyz,ray),dot(r1,ray),dot(r2,ray));float length2=dot(v,v);if(length2<1e-20) continue;
+            float t=-dot(o,v)/length2;if(t<=bias || t>=end) continue;
+            vec3 p=o+v*t;float distance=dot(p,p);if(distance>12.25) continue;
+            float alpha=centre.w*exp(-0.5*distance);if(alpha>=2.0/255.0) visibility*=1.0-min(alpha,0.995);
+        }
+        node=int(lo.w);
+    }
+    return visibility;
+}
 vec3 toLinear(vec3 c) { return mix(c/12.92,pow((c+0.055)/1.055,vec3(2.4)),greaterThan(c,vec3(0.04045))); }
 vec3 toSrgb(vec3 c) { return mix(c*12.92,1.055*pow(c,vec3(1.0/2.4))-0.055,greaterThan(c,vec3(0.0031308))); }
 vec3 lit(vec3 c) {
     if(lightCount==0) return c;
     vec3 world=(model*vec4(position,1)).xyz;
     vec3 n=hasNormals ? texelFetch(normalData,int(sourceId)).xyz : vec3(0);
-    n=dot(n,n)>1e-12 ? normalize(mat3(model)*n) : vec3(0); // none: no direct light
+    n=dot(n,n)>1e-12 ? normalize(transpose(inverse(mat3(model)))*n) : vec3(0); // none: no direct light
     vec3 light=vec3(0);
     for(int i=0;i<8;++i) {
         if(i>=lightCount) break;
@@ -89,7 +131,8 @@ vec3 lit(vec3 c) {
             // Unreal's window: to nothing at the light's range.
             if(lightColour[i].a>0.0) {float r=d2/(lightColour[i].a*lightColour[i].a);float w=clamp(1.0-r*r,0.0,1.0);attenuation*=w*w;}
         }
-        light+=lightColour[i].rgb*(attenuation*max(dot(n,l),0.0));
+        float visibility=useSelfShadows && dot(n,l)>0.0 ? shadowVisibility(n,i) : 1.0;
+        light+=lightColour[i].rgb*(attenuation*visibility*max(dot(n,l),0.0));
     }
     return clamp(toSrgb(toLinear(c)*mix(light,vec3(1),selfIllumination)),0.0,1.0);
 }
@@ -694,6 +737,7 @@ void Viewport::cleanup() {
     glDeleteBuffers(1, &gizmoBuffer_); glDeleteVertexArrays(1, &gizmoVao_);
     if (lighting_) {
         meshShader_.reset();glDeleteBuffers(1,&normalBuffer_);glDeleteTextures(1,&normalTexture_);
+        glDeleteBuffers(1,&selfShadowBuffer_);glDeleteTextures(1,&selfShadowTexture_);glDeleteBuffers(1,&selfShadowPrimitiveBuffer_);glDeleteTextures(1,&selfShadowPrimitiveTexture_);selfShadowBuffer_=selfShadowTexture_=selfShadowPrimitiveBuffer_=selfShadowPrimitiveTexture_=0;selfShadowMaskValid_=false;
         glDeleteVertexArrays(1,&meshVao_);glDeleteBuffers(1,&meshVertexBuffer_);glDeleteBuffers(1,&meshIndexBuffer_);glDeleteTextures(1,&meshTexture_);
         normalBuffer_=normalTexture_=meshVao_=meshVertexBuffer_=meshIndexBuffer_=meshTexture_=0;meshDirty_=true;
     }
@@ -704,6 +748,9 @@ void Viewport::initializeGL() {
         error_ = tr("The viewport requires OpenGL 3.3."); emit renderFailed(error_); return;
     }
     initialized_ = true;
+    // A context rebuild (including enabling lighting on an already drawn capture)
+    // recreated every buffer. Cached CPU upload/sort identities cannot stand for them.
+    frameDirty_=splatsDirty_=true;sortedSerial_=requestedSerial_=0;orderComplete_=false;++frameSerial_;
     connect(context(), &QOpenGLContext::aboutToBeDestroyed, this, &Viewport::cleanup, Qt::DirectConnection);
     auto build = [&](std::unique_ptr<QOpenGLShaderProgram> &program, const char *vertex, const char *fragment,bool feedback=false) {
         program = std::make_unique<QOpenGLShaderProgram>();
@@ -728,6 +775,8 @@ void Viewport::initializeGL() {
     if (lighting_) {
         if (!build(meshShader_,meshVertex,meshFragment)) return;
         glGenBuffers(1,&normalBuffer_);glGenTextures(1,&normalTexture_);
+        glGenBuffers(1,&selfShadowBuffer_);glGenTextures(1,&selfShadowTexture_);selfShadowGeometryDirty_=selfShadowMaskDirty_=true;selfShadowMaskValid_=false;
+        glGenBuffers(1,&selfShadowPrimitiveBuffer_);glGenTextures(1,&selfShadowPrimitiveTexture_);
         glGenVertexArrays(1,&meshVao_);glGenBuffers(1,&meshVertexBuffer_);glGenBuffers(1,&meshIndexBuffer_);glGenTextures(1,&meshTexture_);
         glBindVertexArray(meshVao_);glBindBuffer(GL_ARRAY_BUFFER,meshVertexBuffer_);glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,meshIndexBuffer_);
         for (GLuint i=0;i<3;++i) glEnableVertexAttribArray(i);
@@ -1087,6 +1136,7 @@ void Viewport::paintGL() {
         shader->setUniformValue("blendEndCount",blendSh ? int(blend.sources->endCount) : 0);shader->setUniformValue("blendFraction",blend.fraction);
         glActiveTexture(GL_TEXTURE3);glBindTexture(GL_TEXTURE_BUFFER,blendIndexTexture_);
         if (lighting_ && !packedFrame) {
+            updateSelfShadows(recordModel,modifiers);
             setLightUniforms(shader,recordModel);
             shader->setUniformValue("normalData",4);shader->setUniformValue("hasNormals",!frame_->normals.empty());
             glActiveTexture(GL_TEXTURE4);glBindTexture(GL_TEXTURE_BUFFER,normalTexture_);
@@ -1248,6 +1298,7 @@ void Viewport::paintGL() {
     }
 }
 void Viewport::setFrame(FramePtr frame) {
+    selfShadowGeometryDirty_=selfShadowMaskDirty_=true;
     ++frameRevision_;
     if (!frame) setGhost(false);
     if (!frame) setTransformMode(TransformMode::None);
@@ -1403,7 +1454,7 @@ void Viewport::setPlaybackTime(double seconds,double duration) {
 }
 void Viewport::setTransform(const Transform &transform) {
     if (transform_.position==transform.position && transform_.rotation==transform.rotation && transform_.scale==transform.scale && transform_.shear==transform.shear) return;
-    transform_=transform;visibleSplatsDirty_=true;update();
+    transform_=transform;visibleSplatsDirty_=true;selfShadowGeometryDirty_=selfShadowMaskDirty_=true;update();
 }
 void Viewport::setCamera(const Camera &camera) {
     focusTimer_.stop();orbitInertiaTimer_.stop();orbitDragging_=false;camera_ = camera;
@@ -1870,7 +1921,7 @@ void Viewport::setCrop(const CropVolume &crop) { crop_ = crop; visibleSplatsDirt
 // edit of the caller's copy detaches that copy and arrives here as different data.
 void Viewport::setModifiers(const QVector<Modifier> &modifiers) {
     if (modifierStack_ && modifiers_.size()==modifiers.size() && modifiers_.constData()==modifiers.constData()) return;
-    modifiers_=modifiers;modifierStack_=true;compiledModifiers_.reset();visibleSplatsDirty_=true;if (cpuFiltered_) frameDirty_=true;update();
+    modifiers_=modifiers;modifierStack_=true;compiledModifiers_.reset();visibleSplatsDirty_=true;selfShadowGeometryDirty_=selfShadowMaskDirty_=true;if (cpuFiltered_) frameDirty_=true;update();
 }
 void Viewport::setCropEditing(bool enabled) {
     if (cropEditing_==enabled) return;
@@ -2255,12 +2306,33 @@ void Viewport::enableLighting() {
     update();
 }
 void Viewport::setLights(const QVector<ViewLight> &lights,float selfIllumination) {
+    bool changed=lights.size()!=lights_.size();
+    for (int i=0;!changed && i<lights.size();++i) changed=lights[i].enabled!=lights_[i].enabled || lights[i].directional!=lights_[i].directional || lights[i].position!=lights_[i].position || lights[i].direction!=lights_[i].direction || lights[i].intensity!=lights_[i].intensity;
+    if (changed) selfShadowMaskDirty_=true;
     lights_=lights;selfIllumination_=std::clamp(selfIllumination,0.f,1.f);update();
+}
+void Viewport::setSelfShadows(bool enabled) {if (selfShadows_==enabled) return;selfShadows_=enabled;selfShadowMaskDirty_=true;update();}
+void Viewport::updateSelfShadows(const QMatrix4x4 &model,const CompiledModifiers &modifiers) {
+    if (!selfShadows_ || !lit() || selfIllumination_>=1.f || !frame_ || frame_->records.empty()) return;
+    if (selfShadowModel_!=model) selfShadowGeometryDirty_=selfShadowMaskDirty_=true;
+    if (!selfShadowScene_) {selfShadowScene_=std::make_unique<SplatSelfShadow>();selfShadowGeometryDirty_=selfShadowMaskDirty_=true;}
+    if (!selfShadowGeometryDirty_ && selfShadowMaskValid_) {selfShadowMaskDirty_=false;return;}
+    if (selfShadowGeometryDirty_) {selfShadowScene_->build(*frame_,model,modifiers);selfShadowGeometryDirty_=false;selfShadowMaskDirty_=true;selfShadowModel_=model;}
+    if (!selfShadowMaskDirty_) return;
+    std::vector<float> nodes,primitives;selfShadowScene_->gpuBuffers(nodes,primitives);selfShadowNodes_=int(nodes.size()/8);selfShadowExtent_=selfShadowScene_->extent();
+    GLint maximum=0;glGetIntegerv(GL_MAX_TEXTURE_BUFFER_SIZE,&maximum);selfShadowMaskValid_=!nodes.empty() && nodes.size()/4<=size_t(maximum) && primitives.size()/4<=size_t(maximum);
+    if (selfShadowMaskValid_) {
+        glBindBuffer(GL_TEXTURE_BUFFER,selfShadowBuffer_);glBufferData(GL_TEXTURE_BUFFER,GLsizeiptr(nodes.size()*sizeof(float)),nodes.data(),GL_STREAM_DRAW);
+        glActiveTexture(GL_TEXTURE5);glBindTexture(GL_TEXTURE_BUFFER,selfShadowTexture_);glTexBuffer(GL_TEXTURE_BUFFER,GL_RGBA32F,selfShadowBuffer_);glActiveTexture(GL_TEXTURE0);
+        glBindBuffer(GL_TEXTURE_BUFFER,selfShadowPrimitiveBuffer_);glBufferData(GL_TEXTURE_BUFFER,GLsizeiptr(primitives.size()*sizeof(float)),primitives.data(),GL_STREAM_DRAW);
+        glActiveTexture(GL_TEXTURE6);glBindTexture(GL_TEXTURE_BUFFER,selfShadowPrimitiveTexture_);glTexBuffer(GL_TEXTURE_BUFFER,GL_RGBA32F,selfShadowPrimitiveBuffer_);glActiveTexture(GL_TEXTURE0);
+    }
+    selfShadowMaskDirty_=false;
 }
 bool Viewport::lit() const {
     return lighting_ && std::any_of(lights_.cbegin(),lights_.cend(),[](const ViewLight &l) {return l.enabled;});
 }
-void Viewport::setLightUniforms(QOpenGLShaderProgram *shader,const QMatrix4x4 &) {
+void Viewport::setLightUniforms(QOpenGLShaderProgram *shader,const QMatrix4x4 &model) {
     QVector4D position[8],colour[8];int count=0;
     for (const auto &l:lights_) {
         if (!l.enabled || count==8) continue;
@@ -2275,6 +2347,12 @@ void Viewport::setLightUniforms(QOpenGLShaderProgram *shader,const QMatrix4x4 &)
     shader->setUniformValue("lightCount",count);
     shader->setUniformValueArray("lightPosition",position,8);shader->setUniformValueArray("lightColour",colour,8);
     shader->setUniformValue("selfIllumination",selfIllumination_);
+    if (shader->uniformLocation("useSelfShadows")>=0) {
+        shader->setUniformValue("useSelfShadows",selfShadows_ && selfShadowMaskValid_ && selfIllumination_<1.f);
+        shader->setUniformValue("selfShadowNodes",5);shader->setUniformValue("selfShadowSplats",6);shader->setUniformValue("selfShadowNodeCount",selfShadowNodes_);
+        shader->setUniformValue("shadowToCapture",model.inverted());shader->setUniformValue("shadowBias",std::clamp(model.mapVector(selfShadowExtent_).length()*.0015f,.002f,.02f));
+        glActiveTexture(GL_TEXTURE5);glBindTexture(GL_TEXTURE_BUFFER,selfShadowTexture_);glActiveTexture(GL_TEXTURE6);glBindTexture(GL_TEXTURE_BUFFER,selfShadowPrimitiveTexture_);glActiveTexture(GL_TEXTURE0);
+    }
 }
 void Viewport::setGizmoTarget(const std::optional<Transform> &target) {
     gizmoTarget_=target;

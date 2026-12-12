@@ -401,7 +401,7 @@ async def sample_points(limit: SampleLimit = 200, include_removed: bool = False)
 
 
 @mcp.tool(title="Add modifier", annotations=EDIT)
-async def add_modifier(type: Literal["crop", "remove-green", "purge-isolated", "erase", "colour", "animate-transform", "walk", "audio", "prune-low-contribution", "bake-antialiasing", "loop-morph"], name: ModifierName | None = None) -> dict[str, Any]:
+async def add_modifier(type: Literal["crop", "remove-green", "purge-isolated", "erase", "colour", "lighting", "animate-transform", "walk", "audio", "prune-low-contribution", "bake-antialiasing", "loop-morph"], name: ModifierName | None = None) -> dict[str, Any]:
     """Append/select an enabled undoable modifier across the timeline; returns modifier_id. Crop initially fits the capture. Purge Isolated defaults to neighbour=4, medianPercent=700; raise medianPercent to 900 for a conservative first comparison (higher removes less). Modifier meanings/examples: vgs-editor://tools."""
     args: dict[str, Any] = {"type": type}
     if name is not None:

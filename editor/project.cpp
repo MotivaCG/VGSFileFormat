@@ -261,6 +261,14 @@ bool Project::fromJson(const QJsonObject &root,const QString &baseDirectory,Proj
                     const auto c=value.toObject();const double chunk=number(c,"chunk",0,10000000);valid &= chunk==std::floor(chunk) && !m.erased.count(int(chunk));
                     std::vector<uint32_t> records;valid &= unpackRecords(c["records"].toString(),&records);if (valid) m.erased[int(chunk)]=std::move(records);
                 }
+            } else if (item["type"]=="lighting") {
+                m.type=ModifierType::Lighting;const auto l=item["lighting"].toObject();
+                const double preset=number(l,"preset",0,4),passes=number(l,"normalPasses",0,100);
+                valid &= preset==std::floor(preset) && passes==std::floor(passes) && l["recalculateNormals"].isBool();
+                m.lightingPreset=int(preset);m.selfIllumination=number(l,"selfIllumination",0,1);
+                m.normalRadius=number(l,"normalRadius",0.001,1);m.normalPasses=int(passes);m.recalculateNormals=l["recalculateNormals"].toBool();
+                if (l.contains("selfShadows")) {valid &= l["selfShadows"].isBool();m.selfShadows=l["selfShadows"].toBool();}
+                valid &= item["timeline"]=="full";
             } else if (item["type"]=="colour") {
                 m.type=ModifierType::Colour;const auto c=item["colour"].toObject();
                 m.colourExposure=number(c,"exposure",-8,8);m.colourTemperature=number(c,"temperature",-4,4);m.colourTint=number(c,"tint",-4,4);m.colourSaturation=number(c,"saturation",0,4);

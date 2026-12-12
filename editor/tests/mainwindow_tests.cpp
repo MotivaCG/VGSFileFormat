@@ -104,6 +104,46 @@ struct DecodeDelay {
 class MainWindowTests : public QObject {
     Q_OBJECT
 private slots:
+    void lightingOnRealCapture() {
+        const auto asset=qEnvironmentVariable("VGS_LIGHTING_CAPTURE");if (asset.isEmpty()) QSKIP("Set VGS_LIGHTING_CAPTURE for the manual capture inspection.");
+        const auto output=qEnvironmentVariable("VGS_LIGHTING_OUTPUT",QDir::tempPath());QVERIFY(QDir().mkpath(output));QTemporaryDir settings;
+        QSettings::setDefaultFormat(QSettings::IniFormat);QSettings::setPath(QSettings::IniFormat,QSettings::UserScope,settings.path());
+        Project p;p.asset=asset;p.modifiers.clear();auto capture=vgsdec::Capture::openFile(asset.toStdString());p.out=capture.duration()-1/capture.frameRate();
+        Modifier m;m.id=Project::newId();m.name="Lighting";m.type=ModifierType::Lighting;p.modifiers.append(m);p.selectedModifier=m.id;
+        p.camera.target={0,1,0};p.camera.yaw=0;p.camera.pitch=5;p.camera.distance=3;QString error;const auto project=output+"/lighting-demo.vgsproj";QVERIFY2(p.write(project,&error),qPrintable(error));
+        MainWindow window(nullptr,settings.filePath("presets"));window.resize(1400,950);window.show();QVERIFY(QTest::qWaitForWindowExposed(&window));window.openPath(project);
+        auto *viewport=window.findChild<Viewport *>();QVERIFY(viewport);QTRY_VERIFY_WITH_TIMEOUT(viewport->frame() && !viewport->frame()->normals.empty(),30000);
+        viewport->setSplatRendering(true);QVERIFY(viewport->focusVisible());
+        auto *preset=window.findChild<QComboBox *>("lightingPreset");auto *shadows=window.findChild<QCheckBox *>("selfShadows");QVERIFY(preset);QVERIFY(shadows);
+        for (int i=0;i<5;++i) {
+            preset->setCurrentIndex(i);QMetaObject::invokeMethod(preset,"activated",Q_ARG(int,i));QTest::qWait(150);
+            QVERIFY2(viewport->renderError().isEmpty(),qPrintable(viewport->renderError()));QVERIFY(viewport->cleanImage(768).save(output+QString("/lighting-%1.png").arg(i)));
+        }
+        auto *play=window.findChild<QAbstractButton *>("playPause");QVERIFY(play);play->click();QTest::qWait(1200);play->click();QVERIFY(viewport->frame()->seconds>0);
+        const double seconds=viewport->frame()->seconds;QElapsedTimer elapsed;elapsed.start();shadows->setChecked(true);QVERIFY(viewport->cleanImage(768).save(output+"/lighting-self-shadows.png"));
+        qInfo("Real capture: %llu splats; self-shadow update and capture %.1f ms at %.3f s",qulonglong(viewport->frame()->records.size()),elapsed.nsecsElapsed()/1e6,seconds);
+        const auto revision=viewport->frameRevision();elapsed.restart();play->click();QTest::qWait(700);play->click();
+        qInfo("Self-shadow playback: %.1f updates/s",double(viewport->frameRevision()-revision)*1e9/elapsed.nsecsElapsed());
+        QVERIFY(viewport->frameRevision()>revision);
+        QVERIFY(window.grab().save(output+"/lighting-panel.png"));shadows->setChecked(false);QVERIFY2(window.saveTo(project,&error),qPrintable(error));window.setWindowModified(false);
+    }
+    void lightingModifierControlsPreviewAndBakesNormals() {
+        PlaybackFixture f;QVERIFY(f.open(6));auto *panel=f.window->findChild<ModifierPanel *>();QVERIFY(panel);
+        panel->addModifierOfType(ModifierType::Lighting);
+        auto *preset=f.window->findChild<QComboBox *>("lightingPreset");auto *amount=f.window->findChild<QDoubleSpinBox *>("selfIllumination");
+        auto *properties=f.window->findChild<QGroupBox *>("lightingModifierProperties");auto *bake=f.window->findChild<QPushButton *>("bakeLightingNormals");
+        QVERIFY(preset);QVERIFY(amount);QVERIFY(properties);QVERIFY(bake);QVERIFY(properties->isVisible());QCOMPARE(preset->count(),5);QCOMPARE(preset->currentText(),QString("Original"));
+        QVERIFY(!f.viewport->lit());QVERIFY(!amount->isEnabled());
+        preset->setCurrentIndex(4);QMetaObject::invokeMethod(preset,"activated",Q_ARG(int,4));
+        QTRY_VERIFY_WITH_TIMEOUT(!f.viewport->frame()->normals.empty(),15000);QVERIFY(f.viewport->lit());QCOMPARE(f.viewport->lights().size(),2);
+        amount->setValue(0);QCOMPARE(f.viewport->selfIllumination(),0.f);amount->setValue(100);QCOMPARE(f.viewport->selfIllumination(),1.f);
+        auto *shadows=f.window->findChild<QCheckBox *>("selfShadows");QVERIFY(shadows);QVERIFY(!shadows->isChecked());shadows->setChecked(true);QVERIFY(f.viewport->selfShadows());
+        bake->click();QTRY_VERIFY_WITH_TIMEOUT(bake->isEnabled(),15000);
+        preset->setCurrentIndex(0);QMetaObject::invokeMethod(preset,"activated",Q_ARG(int,0));QVERIFY(!f.viewport->lit());QVERIFY(!amount->isEnabled());
+        QString error;const auto path=f.dir.filePath("lighting.vgsproj");QVERIFY2(f.window->saveTo(path,&error),qPrintable(error));Project saved;QVERIFY2(Project::read(path,&saved,&error),qPrintable(error));
+        QVERIFY(saved.lighting());QCOMPARE(saved.lighting()->lightingPreset,0);QCOMPARE(saved.lighting()->selfIllumination,1.);
+        QVERIFY(saved.lighting()->selfShadows);
+    }
     void audioSourcesPlayAndKeepTheirLayers_data() {
         QTest::addColumn<QString>("format");QTest::addColumn<bool>("external");QTest::addColumn<bool>("mp3");
         QTest::newRow("embedded-vgs")<<QString("vgs")<<false<<false;
@@ -740,9 +780,9 @@ private slots:
         auto *add=window.findChild<QToolButton *>("addModifier"),*remove=window.findChild<QToolButton *>("removeModifier"),*duplicate=window.findChild<QToolButton *>("duplicateModifier");QVERIFY(add);QVERIFY(remove);QVERIFY(duplicate);
         auto *newType=window.findChild<QComboBox *>("newModifierType");QVERIFY(newType);QCOMPARE(newType->findData(1),-1);
         for (int i=0;i<newType->count();++i) if (newType->itemData(i).isValid()) QVERIFY2(newType->itemData(i,Qt::ToolTipRole).toString().size()>40,qPrintable(newType->itemText(i)));
-        // Eleven kinds, F1 to F11, in groups with separators between them; the Loop morph with
+        // Twelve kinds, F1 to F12, keeping the existing shortcuts; the Loop morph with
         // the motion, after Walk.
-        {int kinds=0,separators=0;for (int i=0;i<newType->count();++i) (newType->itemData(i).isValid() ? kinds : separators)++;QCOMPARE(kinds,11);QCOMPARE(separators,4);
+        {int kinds=0,separators=0;for (int i=0;i<newType->count();++i) (newType->itemData(i).isValid() ? kinds : separators)++;QCOMPARE(kinds,12);QCOMPARE(separators,4);
          QCOMPARE(newType->itemText(0),QString("Crop  (F1)"));QCOMPARE(newType->itemText(newType->findData(11)),QString("Loop morph  (F8)"));QCOMPARE(newType->itemText(newType->count()-1),QString("Bake anti-aliasing  (F11)"));}newType->setCurrentIndex(newType->findData(0));QCOMPARE(newType->currentText(),QString("Crop  (F1)"));add->click();
         QCOMPARE(modifiers->topLevelItem(0)->text(0),QString("Crop"));QCOMPARE(modifiers->topLevelItemCount(),2);QCOMPARE(modifiers->currentItem()->text(1),QString("Crop cylinder"));QCOMPARE(modifiers->currentItem()->text(0),QString("Crop 2"));
         auto *shape=window.findChild<QComboBox *>("cropShape");QVERIFY(shape);shape->setCurrentIndex(shape->findData(int(CropShape::Box)));

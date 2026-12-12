@@ -608,8 +608,6 @@ void setFrameNormals(vgs::DecodedChunk &c,const vgs::Frame &frame) {
 // edge; 4 cm x 20 (5.4 / 9.5 degrees) left a soft, steady terminator and the robe's folds; 5 cm x 30
 // looked the same. Each neighbour counts unless it faces the other way (the two sides of a thin
 // part stay apart). A few percent of the export's time.
-constexpr float kHarmonyRadius=0.04f; // metres
-constexpr int kHarmonyPasses=20;
 void publishNormals(NormalsChain &chain,size_t index,NormalsChain::Boundary boundary) {
     {std::lock_guard<std::mutex> guard(chain.mutex);
      // The first one stands: an encoder that prepares a chunk again makes the same.
@@ -622,7 +620,7 @@ static QVector3D carried(const float *from,const float *to,QVector3D normal) {
     const QQuaternion a(from[3],from[0],from[1],from[2]),b(to[3],to[0],to[1],to[2]);
     return b.rotatedVector(a.conjugated().rotatedVector(normal));
 }
-void addNormals(vgs::DecodedChunk &c,const gaussiannormals::Visibility &visibility,const ExportProgress &progress,NormalsChain *chain,size_t index) {
+void addNormals(vgs::DecodedChunk &c,const gaussiannormals::Visibility &visibility,const ExportProgress &progress,NormalsChain *chain,size_t index,float radius,int passes) {
     // A source that carries normals already (a .vgs exported with them) has them computed again
     // on what is written now, in place of its own.
     c.pages.erase(std::remove_if(c.pages.begin(),c.pages.end(),[](const auto &p) {return p.descriptor.attribute==vgs::Normals;}),c.pages.end());
@@ -734,7 +732,7 @@ void addNormals(vgs::DecodedChunk &c,const gaussiannormals::Visibility &visibili
             for (size_t i=0;i<records;++i) meet[i]=done[i] && frame.active[i];
             std::vector<float> met(records*3),weight(records);
             gaussiannormals::anchorNormals(frame.position.data(),meet.data(),records,before->position.data(),before->normal.data(),before->opacity.data(),
-                                           before->opacity.size(),kHarmonyRadius,met.data(),weight.data());
+                                           before->opacity.size(),radius,met.data(),weight.data());
             anchorNormal.assign(records*3,0.f);anchorWeight=std::move(weight);
             for (size_t i=0;i<records;++i) {
                 if (!(anchorWeight[i]>0)) continue;
@@ -747,7 +745,7 @@ void addNormals(vgs::DecodedChunk &c,const gaussiannormals::Visibility &visibili
         report(progress,QStringLiteral("Bringing neighbouring normals into agreement"));
         gaussiannormals::Splats splats;splats.count=records;splats.position=takenPosition.data();splats.rotation=takenRotation.data();
         splats.opacity=takenOpacity.data();splats.use=done.data();
-        gaussiannormals::harmonizeNormals(splats,takenNormal.data(),kHarmonyRadius,kHarmonyPasses,
+        gaussiannormals::harmonizeNormals(splats,takenNormal.data(),radius,passes,
                                           anchorNormal.empty() ? nullptr : anchorNormal.data(),anchorWeight.empty() ? nullptr : anchorWeight.data());
     }
     encode();

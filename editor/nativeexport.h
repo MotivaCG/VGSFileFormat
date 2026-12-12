@@ -35,7 +35,7 @@ struct NormalsChain {
     std::map<size_t, std::shared_ptr<const Boundary>> last;
 };
 void addNormals(vgs::DecodedChunk &, const gaussiannormals::Visibility &visibility, const ExportProgress &,
-                NormalsChain *chain = nullptr, size_t index = 0);
+                NormalsChain *chain = nullptr, size_t index = 0, float radius = 0.04f, int passes = 20);
 void publishNormals(NormalsChain &, size_t index, NormalsChain::Boundary boundary = {});
 // The visibility of the chosen normals (CaptureSettings::normals): Normal or Fine.
 const gaussiannormals::Visibility &normalsVisibility(const CaptureSettings &);

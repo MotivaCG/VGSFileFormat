@@ -185,6 +185,8 @@ public:
     void setLights(const QVector<ViewLight> &lights, float selfIllumination);
     const QVector<ViewLight> &lights() const { return lights_; }
     float selfIllumination() const { return selfIllumination_; }
+    void setSelfShadows(bool enabled);
+    bool selfShadows() const { return selfShadows_; }
     // Whether any enabled light lights the splats now: otherwise they are drawn as captured.
     bool lit() const;
     // The gizmo moves or rotates `target` instead of the capture (a light, for the PGS
@@ -439,6 +441,13 @@ private:
     QVector<ViewLight> lights_;
     float selfIllumination_ = 0.1f;
     GLuint normalBuffer_ = 0, normalTexture_ = 0;
+    bool selfShadows_=false,selfShadowGeometryDirty_=true,selfShadowMaskDirty_=true,selfShadowMaskValid_=false;
+    GLuint selfShadowBuffer_=0,selfShadowTexture_=0,selfShadowPrimitiveBuffer_=0,selfShadowPrimitiveTexture_=0;
+    int selfShadowNodes_=0;
+    QVector3D selfShadowExtent_;
+    QMatrix4x4 selfShadowModel_;
+    std::unique_ptr<class SplatSelfShadow> selfShadowScene_;
+    void updateSelfShadows(const QMatrix4x4 &model,const CompiledModifiers &);
     void setLightUniforms(QOpenGLShaderProgram *shader, const QMatrix4x4 &model);
     int lightAt(const QPointF &screen) const;
     void drawLightIcons(QPainter &painter);

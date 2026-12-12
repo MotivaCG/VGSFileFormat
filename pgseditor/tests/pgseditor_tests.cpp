@@ -14,6 +14,7 @@
 #include "pgscapture.h"
 #include "pgsexport.h"
 #include "pgsproject.h"
+#include <QCheckBox>
 #include "pgswindow.h"
 #include "pgsqueue.h"
 #include <QSettings>
@@ -266,7 +267,7 @@ void PgsEditorTests::normalsPointOutwards() {
 }
 void PgsEditorTests::projectRoundTripsWithRelativePaths() {
     PgsProject p;p.ply=dir_.filePath("sub/capture.ply");p.colmap=dir_.filePath("photos");p.selfIllumination=0.25f;p.estimatedNormals=true;p.fineNormals=true;
-    p.mesh.triangles=100000;p.mesh.lods={20000};p.mesh.textureSize=2048;
+    p.mesh.triangles=100000;p.mesh.lods={20000};p.mesh.textureSize=2048;p.selfShadows=true;
     p.meshFiles={dir_.filePath("sub/capture_mesh/capture.obj"),dir_.filePath("sub/capture_mesh/capture_lod1.obj")};p.meshInputs="abc";
     PgsLight sun=PgsLight::sun({0,1,0},1.8f);sun.colour=QColor(255,200,150);p.lights={sun,PgsLight::bulb({0,1,0},1.8f)};p.lights[1].enabled=false;
     p.pgsMesh=0;p.pgsTextureSize=1024;
@@ -277,7 +278,7 @@ void PgsEditorTests::projectRoundTripsWithRelativePaths() {
     const QString moved=QDir::cleanPath(dir_.filePath("elsewhere/project/one.pgsproj"));
     const PgsProject q=PgsProject::fromJson(QJsonDocument::fromJson(QJsonDocument(json).toJson()).object(),moved);
     QCOMPARE(q.ply,QDir::cleanPath(dir_.filePath("elsewhere/sub/capture.ply")));
-    QCOMPARE(q.selfIllumination,0.25f);QVERIFY(q.estimatedNormals);QVERIFY(q.fineNormals);QCOMPARE(q.mesh.triangles,100000);QCOMPARE(q.mesh.lods,QVector<int>{20000});
+    QCOMPARE(q.selfIllumination,0.25f);QVERIFY(q.selfShadows);QVERIFY(q.estimatedNormals);QVERIFY(q.fineNormals);QCOMPARE(q.mesh.triangles,100000);QCOMPARE(q.mesh.lods,QVector<int>{20000});
     QCOMPARE(q.lights.size(),2);QVERIFY(q.lights[0].directional);QCOMPARE(q.lights[0].colour,QColor(255,200,150));QVERIFY(!q.lights[1].enabled);
     QVERIFY((q.lights[0].direction()-p.lights[0].direction()).length()<1e-4f);
     QCOMPARE(q.meshFiles.size(),2);QCOMPARE(q.pgsMesh,0);QCOMPARE(q.pgsTextureSize,1024);
@@ -420,6 +421,8 @@ void PgsEditorTests::lightsShadeTheSplats() {
     const QRect centre(viewport->width()/2-20,viewport->height()/2-20,40,40);
     auto shot=[&] {viewport->update();QTest::qWait(50);return viewport->grabFramebuffer();};
     const QImage unlit=shot();
+    auto *selfShadows=window.findChild<QCheckBox *>("selfShadows");QVERIFY(selfShadows);QVERIFY(!selfShadows->isChecked());
+    selfShadows->setChecked(true);QVERIFY(window.project().selfShadows);QVERIFY(viewport->selfShadows());selfShadows->setChecked(false);QVERIFY(!viewport->selfShadows());
     // A light that is off changes nothing.
     window.addLight(true);window.project().lights[0].enabled=false;window.selectLight(-1);
     QVERIFY(!viewport->lit());

@@ -217,6 +217,7 @@ private:
     QPushButton *lodsButton_ = nullptr;
     QWidget *displayControls_ = nullptr;
     QSlider *selfIllumination_;
+    QCheckBox *selfShadows_=nullptr;
     QListWidget *lightList_;
     QPushButton *deleteLight_;
     QWidget *lightEditor_;

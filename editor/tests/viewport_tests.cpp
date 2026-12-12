@@ -224,6 +224,26 @@ class ViewportTests : public QObject {
         return stacks;
     }
 private slots:
+    void selfShadowsDarkenReceiversAndSwitchOffCleanly() {
+        auto f=std::make_shared<RenderFrame>();f->records.resize(2);f->total=2;f->normals={0,0,1, 0,0,1};
+        for (size_t i=0;i<2;++i) {
+            auto &r=f->records[i];r.position[0]=i ? .3f : 0;r.position[2]=i ? .5f : 0;r.rotation[3]=1;
+            r.scale[0]=r.scale[1]=i ? .10f : .2f;r.scale[2]=.001f;r.color[0]=r.color[1]=r.color[2]=.6f;r.color[3]=.99f;
+            PointVertex p{};std::copy_n(r.position,3,p.position);std::copy_n(r.color,3,p.color);p.id=float(i);f->points.push_back(p);
+        }
+        Viewport viewport;viewport.resize(500,500);viewport.setGrid(false);viewport.setAxes(false);viewport.setFrontMarker(false);viewport.setLightIcons(false);viewport.setSplatRendering(true);viewport.setModifiers({});viewport.setFrame(f);
+        Camera camera;camera.target={0,0,0};camera.yaw=camera.pitch=0;camera.distance=2;viewport.setCamera(camera);
+        Viewport::ViewLight light;light.position={.6f,0,1};light.intensity=2;viewport.setLights({light},0);viewport.show();QVERIFY(QTest::qWaitForWindowExposed(&viewport));
+        auto shot=[&] {viewport.update();QTest::qWait(40);return viewport.grabFramebuffer();};
+        QVERIFY(!shot().isNull()); // Upload first; enabling lighting must restore these buffers.
+        viewport.enableLighting();const auto unshadowed=shot();QVERIFY2(viewport.renderError().isEmpty(),qPrintable(viewport.renderError()));
+        viewport.setSelfShadows(true);const auto shadowed=shot();const QPoint centre(unshadowed.width()/2,unshadowed.height()/2);
+        QVERIFY2(unshadowed.pixelColor(centre).red()-shadowed.pixelColor(centre).red()>20,"The off-camera occluder must shadow the visible receiver.");
+        viewport.setSelfShadows(false);const auto restored=shot();QCOMPARE(restored.pixelColor(centre),unshadowed.pixelColor(centre));
+        // A subsequent frame keeps its IDs but moves the caster behind the point light.
+        f->records[1].position[2]=f->points[1].position[2]=1.5f;viewport.setFrame(f);viewport.setSelfShadows(true);
+        const auto moved=shot();QVERIFY(moved.pixelColor(centre).red()-shadowed.pixelColor(centre).red()>20);
+    }
     void editorPackedDisplayDrawsWhatFloatsDraw() {
         // The same frames as a .vgs and as a .mint, under each modifier: what the worker decides
         // per splat (purge, prune, erase, Remove green over a despill) reaches the packed shader

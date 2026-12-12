@@ -66,6 +66,7 @@ target_link_libraries(pgs_authoring PUBLIC pgs_decoder PRIVATE Threads::Threads)
 
 # The editor's sources the PGS editor shares: its export, normals and display support.
 set(PGS_SHARED_SOURCES editortheme.cpp displayscaling.cpp previewmemory.cpp plysequencespec.cpp plysequence.cpp isolation.cpp loopmorph.cpp
+    lightingnormals.cpp lightpresets.cpp splatselfshadow.cpp
     pruning.cpp audiomix.cpp mintwriter.cpp modifiers.cpp nativeexport.cpp gaussiannormals.cpp normalrigs.cpp exportcapture.cpp
     dependencies/mint/mintskinrecovery.cpp project.cpp capturesettings.cpp captureworker.cpp packedchunk.cpp packedsource.cpp
     playbackahead.cpp dependencies/mint/mintfile.cpp plyexport.cpp dependencies/plyseq/plyfit.cpp)
