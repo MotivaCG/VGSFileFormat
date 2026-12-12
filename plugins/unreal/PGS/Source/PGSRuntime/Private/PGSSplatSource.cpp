@@ -82,6 +82,7 @@ void FPGSSplatSource::Collect_RenderThread(FRDGBuilder& GraphBuilder, const FSce
 	Proxy.Specular = Look.Specular;
 	Proxy.NormalSmoothing = Look.NormalSmoothing;
 	Proxy.bCastShadow = Look.bCastShadow != 0;
+	Proxy.ShadowInset = Look.ShadowInset;
 	Proxy.bVisible = true;
 	OutProxies.Add(&Proxy);
 }

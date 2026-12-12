@@ -241,6 +241,7 @@ void UPGSSplatComponent::PushRenderState(bool bForce)
 	Look.Roughness = FMath::Clamp(Roughness, 0.0f, 1.0f);
 	Look.Specular = FMath::Clamp(Specular, 0.0f, 1.0f);
 	Look.NormalSmoothing = FMath::Max(NormalSmoothing, 0.0f);
+	Look.ShadowInset = FMath::Max(ShadowInset, 0.0f);
 	Look.bCastShadow = CastShadow && bCastDynamicShadow
 		&& PGSSplat::GetShadowMethod() != PGSSplat::EShadowMethod::None ? 1u : 0u;
 	Look.Grade = FVector3f(FMath::Max(Gamma, 0.05f), FMath::Max(Contrast, 0.0f), FMath::Max(Saturation, 0.0f));

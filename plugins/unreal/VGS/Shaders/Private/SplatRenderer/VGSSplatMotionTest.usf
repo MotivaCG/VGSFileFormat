@@ -1,0 +1,14 @@
+// Regression: zero opacity is absent history even with the default zero threshold.
+#include "/Engine/Public/Platform.ush"
+#include "VGSSplatMotion.ush"
+
+void MainPS(float4 Position : SV_Position, out float4 Color : SV_Target0)
+{
+	const uint Case = uint(Position.x);
+	const float PreviousOpacity = Case < 2u ? 0.0f : 0.2f;
+	const float Threshold = Case == 1u || Case == 3u ? 0.2f : 0.0f;
+	const float3 Current = float3(2, 3, 4);
+	const float3 Previous = VGSPreviousSplatPosition(Current, float3(0, 0, 0), PreviousOpacity, Threshold);
+	// Actor translation remains valid when a splat is born. Only deformation is absent.
+	Color = float4((Current + float3(5, 0, 0)) - (Previous + float3(3, 0, 0)), 1);
+}

@@ -6,6 +6,11 @@
 #if VGS_DEEP_SHADOW_MAP
 ByteAddressBuffer Splats;
 float4x4 LocalToLight;
+float4x4 LightToLocal;
+StructuredBuffer<uint> Normals;
+uint HasNormals;
+float3 LocalCenter;
+float ShadowInset;
 Buffer<uint4> ClusterBoxes;
 uint NumClusters;
 uint NumSplats;
@@ -80,8 +85,30 @@ void MainVS(uint VertexId : SV_VertexID, out float4 Position : SV_Position,
 	VGSLightLoadSplat(Splat, Centre, Scale, Rotation, Opacity);
 	Opacity = saturate(Opacity * OpacityScale);
 	if (Opacity < 2.0f / 255.0f) return;
-	Centre = mul(float4(Centre, 1), LocalToLight).xyz;
 	const float4 Q = normalize(Rotation);
+	// Match the native shadow casters: push their surface inward, in centimetres.
+	// Faint volumetric splats otherwise shadow their own opaque receiver surface.
+	const uint Word = HasNormals != 0u ? Normals[Splat] : 0u;
+	float3 Outward;
+	if (Word != 0u)
+	{
+		float2 P = (float2(Word & 65535u, Word >> 16) - 1.0f) / 65534.0f * 2.0f - 1.0f;
+		const float Z = 1.0f - abs(P.x) - abs(P.y);
+		if (Z < 0.0f) P = (1.0f - abs(P.yx)) * select(P >= 0.0f, 1.0f, -1.0f);
+		Outward = normalize(float3(P, Z));
+	}
+	else
+	{
+		const uint Axis = Scale.x <= Scale.y ? (Scale.x <= Scale.z ? 0u : 2u) : (Scale.y <= Scale.z ? 1u : 2u);
+		Outward = VGSLightAxis(Q, Axis);
+	}
+	if (Word == 0u || HasNormals == 2u)
+	{
+		Outward *= dot(Outward, Centre - LocalCenter) < 0.0f ? -1.0f : 1.0f;
+	}
+	Centre = mul(float4(Centre, 1), LocalToLight).xyz;
+	const float3 LightNormal = mul((float3x3)LightToLocal, Outward);
+	Centre -= LightNormal * (ShadowInset / max(length(LightNormal), 1e-12f));
 	const float3 B0 = mul(VGSLightAxis(Q, 0u) * Scale.x * PointScale, (float3x3)LocalToLight);
 	const float3 B1 = mul(VGSLightAxis(Q, 1u) * Scale.y * PointScale, (float3x3)LocalToLight);
 	const float3 B2 = mul(VGSLightAxis(Q, 2u) * Scale.z * PointScale, (float3x3)LocalToLight);

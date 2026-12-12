@@ -1,0 +1,15 @@
+// Development regression: the real lit moments, blended through faint front/back layers.
+#include "/Engine/Public/Platform.ush"
+#include "VGSSplatSurfaceMoments.ush"
+uint TestLayer;
+
+void MainPS(float4 Position : SV_Position,
+	out float4 Color : SV_Target0, out float4 Moments : SV_Target1, out float4 NormalAndMotion : SV_Target2)
+{
+	const bool Front = TestLayer == 0u;
+	const float Alpha = 0.05f;
+	Color = Alpha;
+	const float3 Normal = float3(0, 0, Front ? -1.0f : 1.0f);
+	VGSWriteSurfaceMoments(1.0f, Normal, float2(0.01f, -0.02f),
+		Alpha, VGSNormalVisibilityWeight(Normal, float3(0, 0, 1)), Moments, NormalAndMotion);
+}

@@ -103,6 +103,7 @@ public:
 	// VGS CHANGE: casts a shadow (its component's Cast Shadow), for the renderer's own shadow
 	// map (VGSSplatLightShadow.h); Unreal's shadow maps take it through its scene proxy.
 	bool bCastShadow = false;
+	float ShadowInset = 3.0f; // cm, also applied to the own deep shadow map's casters
 
 	bool HasClusters() const { return NumClusters > 0 && ClusterBuffer.IsValid(); }
 	int32 GetFinestLODLevel() const { return FinestLODLevel; }

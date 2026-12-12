@@ -260,6 +260,10 @@ only its own sources; Epic's plugin, where it is enabled, draws its assets untou
     cascades).
   - *No Shadows*.
 
+  *Shadow Inset* also moves the own shadow map's casters inward along their normals, in
+  centimetres, to reduce self-shadow acne. It previously affected only Unreal shadow maps.
+  Increasing it reduces contact shadows too; compare at the same camera and frame.
+
   Gracia (docs/research/gracia-20260521) casts its own shadows from one directional light
   only, with up to four cascades; nothing of it was found for spot or point lights.
 
@@ -472,6 +476,8 @@ From Epic's renderer, which the copy keeps (`VGSSplatRenderPipeline.cpp`,
   self-illuminated. Shaded writes camera and actor motion to UE's velocity buffer; GPU
   playback also supplies splat-centre deformation within a chunk. A new chunk or unavailable
   record correspondence uses actor motion only; CPU deformation has no stable record IDs.
+  Faint edges also receive capture velocity (`r.VGSSplat.Lit.EdgeVelocity`, default 1), to
+  keep motion blur from using the background's motion over the reconstructed silhouette.
   New/disappearing layers and wide rotating splats remain approximations, and stencil is not
   written. With *Evaluate On* CPU the capture's normals are
   not used (the shortest axis is). The VGS editor's normals of `maria_simbo_carrito`

@@ -1,0 +1,17 @@
+// VGS: normal confidence filters the numerator, never visibility of deeper layers.
+#pragma once
+
+float VGSNormalVisibilityWeight(float3 Normal, float3 ViewRay)
+{
+	// An opaque visible surface cannot use a back-facing layer's outward normal.
+	// Fade grazing contributions continuously instead of allowing a residual back layer.
+	return saturate(-dot(Normal, ViewRay) * 4.0f);
+}
+
+void VGSWriteSurfaceMoments(float LinearZ, float3 Normal, float2 Motion, float Alpha, float NormalWeight,
+	out float4 Moments, out float4 NormalAndMotion)
+{
+	const float NormalAlpha = Alpha * NormalWeight;
+	Moments = float4(LinearZ * Alpha, Normal.xy * NormalAlpha, Alpha);
+	NormalAndMotion = float4(Normal.z * NormalAlpha, Motion * Alpha, Alpha);
+}

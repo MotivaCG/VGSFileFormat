@@ -1305,6 +1305,12 @@ static TAutoConsoleVariable<float> CVarVGSSplatLitMinCoverage(
 	TEXT("Lit captures: pixels the splats cover less than this are never written."),
 	ECVF_RenderThreadSafe);
 
+static TAutoConsoleVariable<int32> CVarVGSSplatLitEdgeVelocity(
+	TEXT("r.VGSSplat.Lit.EdgeVelocity"),
+	1,
+	TEXT("Lit captures: 1 (default) writes the capture's motion also where it covers a pixel too little to be written (edges, hair), so that motion blur does not pull what is behind into it; 0 only where it is written."),
+	ECVF_RenderThreadSafe);
+
 static TAutoConsoleVariable<float> CVarVGSSplatLitNormalSmoothing(
 	TEXT("r.VGSSplat.Lit.NormalSmoothing"),
 	-1.0f,
@@ -1410,6 +1416,37 @@ class FVGSSplatGBufferPS : public FGlobalShader
 };
 
 IMPLEMENT_GLOBAL_SHADER(FVGSSplatGBufferPS, "/Plugin/VGS/Private/SplatRenderer/VGSSplatGBuffer.usf", "MainPS", SF_Pixel);
+
+// VGS CHANGE: the capture's motion where it covers a pixel too little to be written (EdgeVelocityPS).
+class FVGSSplatEdgeVelocityPS : public FGlobalShader
+{
+	DECLARE_GLOBAL_SHADER(FVGSSplatEdgeVelocityPS);
+	SHADER_USE_PARAMETER_STRUCT(FVGSSplatEdgeVelocityPS, FGlobalShader);
+
+	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
+		SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, View)
+		SHADER_PARAMETER_RDG_TEXTURE(Texture2D<float4>, SplatColorTexture)
+		SHADER_PARAMETER_RDG_TEXTURE(Texture2D<float4>, DepthMomentsTexture)
+		SHADER_PARAMETER_RDG_TEXTURE(Texture2D<float4>, NormalZTexture)
+		SHADER_PARAMETER(float, ExpectedDepthScale)
+		SHADER_PARAMETER(float, MinCoverage)
+		SHADER_PARAMETER(uint32, Dither)
+		SHADER_PARAMETER(uint32, Deforming)
+		RENDER_TARGET_BINDING_SLOTS()
+	END_SHADER_PARAMETER_STRUCT()
+
+	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
+	{
+		return IsFeatureLevelSupported(Parameters.Platform, ERHIFeatureLevel::SM5);
+	}
+	static void ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment)
+	{
+		FGlobalShader::ModifyCompilationEnvironment(Parameters, OutEnvironment);
+		OutEnvironment.SetDefine(TEXT("SUBSTRATE_INLINE_SHADING"), 1); // the same file as FVGSSplatGBufferPS
+	}
+};
+
+IMPLEMENT_GLOBAL_SHADER(FVGSSplatEdgeVelocityPS, "/Plugin/VGS/Private/SplatRenderer/VGSSplatGBuffer.usf", "EdgeVelocityPS", SF_Pixel);
 
 class FVGSSplatResolveVelocityPS : public FGlobalShader
 {
@@ -2833,6 +2870,33 @@ static void RenderProxyInternal(
 			nullptr,
 			nullptr,
 			TStaticDepthStencilState<true, CF_GreaterEqual>::GetRHI());
+
+		// VGS CHANGE: and its motion over the rest of its footprint, for motion blur (EdgeVelocityPS).
+		if (LitTargets->SceneVelocity && CVarVGSSplatLitEdgeVelocity.GetValueOnRenderThread() != 0)
+		{
+			FVGSSplatEdgeVelocityPS::FParameters* EdgeParams = GraphBuilder.AllocParameters<FVGSSplatEdgeVelocityPS::FParameters>();
+			EdgeParams->View = View.ViewUniformBuffer;
+			EdgeParams->SplatColorTexture = Params->SplatColorTexture;
+			EdgeParams->DepthMomentsTexture = Params->DepthMomentsTexture;
+			EdgeParams->NormalZTexture = Params->NormalZTexture;
+			EdgeParams->ExpectedDepthScale = Params->ExpectedDepthScale;
+			EdgeParams->MinCoverage = Params->MinCoverage;
+			EdgeParams->Dither = Params->Dither;
+			EdgeParams->Deforming = Params->Deforming;
+			EdgeParams->RenderTargets[0] = FRenderTargetBinding(LitTargets->SceneVelocity, ERenderTargetLoadAction::ELoad);
+			EdgeParams->RenderTargets.DepthStencil = FDepthStencilBinding(LitTargets->SceneDepth, ERenderTargetLoadAction::ELoad, ERenderTargetLoadAction::ELoad, FExclusiveDepthStencil::DepthRead_StencilNop);
+			TShaderMapRef<FVGSSplatEdgeVelocityPS> EdgeShader(GetGlobalShaderMap(View.GetShaderPlatform()));
+			FPixelShaderUtils::AddFullscreenPass(
+				GraphBuilder,
+				GetGlobalShaderMap(View.GetShaderPlatform()),
+				RDG_EVENT_NAME("VGSSplat.EdgeVelocity"),
+				EdgeShader,
+				EdgeParams,
+				Output.ViewRect,
+				nullptr,
+				nullptr,
+				TStaticDepthStencilState<false, CF_GreaterEqual>::GetRHI());
+		}
 		return;
 	}
 

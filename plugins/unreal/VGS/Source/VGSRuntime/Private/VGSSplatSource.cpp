@@ -560,6 +560,7 @@ void FVGSSplatSource::Collect_RenderThread(FRDGBuilder& GraphBuilder, const FSce
 	Proxy.NormalSmoothing = State.NormalSmoothing;
 	Proxy.NormalBuffer = NormalBuffer;
 	Proxy.bCastShadow = State.bCastShadow;
+	Proxy.ShadowInset = State.ShadowInset;
 	Proxy.bVisible = true;
 	OutProxies.Add(&Proxy);
 }

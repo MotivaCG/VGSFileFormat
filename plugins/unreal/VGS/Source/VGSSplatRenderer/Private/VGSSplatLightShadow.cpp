@@ -10,6 +10,7 @@
 #include "ScenePrivate.h"
 #include "TextureResource.h"
 #include "DataDrivenShaderPlatformInfo.h"
+#include "SystemTextures.h"
 
 static TAutoConsoleVariable<float> CVarVGSSplatShadowTexelSize(
 	TEXT("r.VGSSplat.Shadow.TexelSize"),
@@ -76,6 +77,11 @@ BEGIN_SHADER_PARAMETER_STRUCT(FVGSDeepShadowMapParameters, )
 	SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<uint>, NearestDepth)
 	SHADER_PARAMETER_RDG_BUFFER_SRV(ByteAddressBuffer, Splats)
 	SHADER_PARAMETER(FMatrix44f, LocalToLight)
+	SHADER_PARAMETER(FMatrix44f, LightToLocal)
+	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint>, Normals)
+	SHADER_PARAMETER(uint32, HasNormals)
+	SHADER_PARAMETER(FVector3f, LocalCenter)
+	SHADER_PARAMETER(float, ShadowInset)
 	SHADER_PARAMETER_RDG_BUFFER_SRV(Buffer<uint4>, ClusterBoxes) // quantized records' clusters, VGSSplatClusterBoxes.ush
 	SHADER_PARAMETER(uint32, NumClusters)
 	SHADER_PARAMETER(uint32, NumSplats)
@@ -173,6 +179,13 @@ void VGSSplat::RenderDeepShadow(FRDGBuilder& GraphBuilder, const FDeepShadowFram
 		P->NearestDepth = GraphBuilder.CreateUAV(NearestDepth);
 		P->Splats = GraphBuilder.CreateSRV(GraphBuilder.RegisterExternalBuffer(Proxy->GpuBuffer));
 		P->LocalToLight = FMatrix44f(FMatrix(Proxy->LocalToWorld) * WorldToLight);
+		P->LightToLocal = P->LocalToLight.Inverse();
+		const bool bHasNormals = Proxy->NormalBuffer.IsValid();
+		P->Normals = GraphBuilder.CreateSRV(bHasNormals ? GraphBuilder.RegisterExternalBuffer(Proxy->NormalBuffer)
+			: GSystemTextures.GetDefaultStructuredBuffer(GraphBuilder, sizeof(uint32)));
+		P->HasNormals = bHasNormals ? (Proxy->bNormalsFaceCamera ? 2u : 1u) : 0u;
+		P->LocalCenter = Proxy->LocalBounds.IsValid ? Proxy->LocalBounds.GetCenter() : FVector3f::ZeroVector;
+		P->ShadowInset = FMath::Max(Proxy->ShadowInset, 0.0f);
 		const bool bClusterBoxes = Proxy->BufferFormat != 0 && Proxy->ClusterBoxBuffer.IsValid();
 		FRDGBufferRef ClusterBoxes = bClusterBoxes ? GraphBuilder.RegisterExternalBuffer(Proxy->ClusterBoxBuffer)
 			: GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateBufferDesc(16, 1), TEXT("VGSSplat.ClusterBoxes.Dummy"));
@@ -247,7 +260,7 @@ bool FVGSSplatDeepShadowDepthTest::RunTest(const FString& Parameters)
 			Records.Append(Record, 14);
 		}
 		FVGSSplatRenderProxy Proxy;
-		Proxy.NumSplats = 21; Proxy.GpuDataStride = 56; Proxy.bCastShadow = true;
+		Proxy.NumSplats = 21; Proxy.GpuDataStride = 56; Proxy.bCastShadow = true; Proxy.ShadowInset = 0;
 		FRDGBufferRef Buffer = GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateByteAddressDesc(Records.Num() * sizeof(float)), TEXT("VGS.Test.Splats"));
 		GraphBuilder.QueueBufferUpload(Buffer, Records.GetData(), Records.Num() * sizeof(float));
 		Proxy.GpuBuffer = GraphBuilder.ConvertToExternalBuffer(Buffer);
@@ -266,15 +279,32 @@ bool FVGSSplatDeepShadowDepthTest::RunTest(const FString& Parameters)
 		for (int32 Layer : {0, 31, 63}) Values.Add(Pixels[((Layer / 8) * 8 + 4) * Pitch + (Layer % 8) * 8 + 4].GetFloat());
 		Values.Add(Pixels[68 * Pitch + 4].GetFloat());
 		Readback.Unlock();
+
+		// Insetting the same faint front surface must move its nearest light depth inward.
+		// This used to have no effect in deep shadows, although native casters applied it.
+		FRDGBuilder InsetGraph(RHICmdList);
+		Proxy.ShadowInset = 0.25f;
+		VGSSplat::RenderDeepShadow(InsetGraph, Frame, Proxies);
+		FRDGTextureRef InsetTexture = InsetGraph.RegisterExternalTexture(CreateRenderTarget(Frame.Atlas->GetRenderTargetTexture(), TEXT("VGS.Test.InsetAtlas")));
+		InsetGraph.UseInternalAccessMode(InsetTexture);
+		AddEnqueueCopyPass(InsetGraph, &Readback, InsetTexture);
+		InsetGraph.Execute();
+		RHICmdList.SubmitAndBlockUntilGPUIdle();
+		RHICmdList.ImmediateFlush(EImmediateFlushType::FlushRHIThread);
+		if (!Readback.IsReady()) return;
+		Pixels = static_cast<const FFloat16*>(Readback.Lock(Pitch));
+		Values.Add(Pixels[68 * Pitch + 4].GetFloat());
+		Readback.Unlock();
 	});
 	FlushRenderingCommands();
-	if (!TestEqual(TEXT("GPU samples available"), Values.Num(), 4)) return false;
+	if (!TestEqual(TEXT("GPU samples available"), Values.Num(), 5)) return false;
 	const double Falloff = FMath::Exp(-0.5 * (0.125 * 0.125 * 2) / (0.2 * 0.2 + 0.015625));
 	const float Front = float(FMath::Pow(1.0 - 0.05 * Falloff, 20));
 	TestTrue(TEXT("Nothing before the first caster"), FMath::IsNearlyEqual(Values[0], 1.0f, 0.001f));
 	TestTrue(TEXT("Faint front layers shadow a receiver before the strong back layer"), FMath::IsNearlyEqual(Values[1], Front, 0.002f));
 	TestTrue(TEXT("Back layer only affects receivers behind it"), FMath::IsNearlyEqual(Values[2], Front * float(1.0 - 0.2 * Falloff), 0.002f));
 	TestTrue(TEXT("Nearest depth preserves the front surface"), FMath::IsNearlyEqual(Values[3], 0.125f, 0.001f));
+	TestTrue(TEXT("Shadow inset moves the own map's caster inward in world units"), FMath::IsNearlyEqual(Values[4], 0.25f, 0.001f));
 	AddInfo(FString::Printf(TEXT("Depth transmittance before/middle/after: %.6f %.6f %.6f (middle reference %.6f)"), Values[0], Values[1], Values[2], Front));
 	return true;
 }

@@ -13,6 +13,7 @@
 #include "/Plugin/VGS/Private/SplatRenderer/SphericalGaussianCommon.ush"
 
 #include "VGSSplatCommon.ush"
+#include "VGSSplatMotion.ush"
 
 #ifndef SH_DEGREE
 #define SH_DEGREE 3
@@ -137,9 +138,8 @@ float2 VGSSplatObjectMotion(uint Index, float3 Position, FVGSSplatCluster Cluste
 	if (MotionHistoryValid == 2u) PreviousPosition = Position; // actor motion only, without record correspondence
 	else if (BufferFormat == 0)
 	{
-		// A record that has just been born has no previous visible position.
-		if (asfloat(PreviousSplats.Load(Offset + 52u)) < OpacityThreshold) return 0;
-		PreviousPosition = asfloat(PreviousSplats.Load3(Offset));
+		PreviousPosition = VGSPreviousSplatPosition(Position, asfloat(PreviousSplats.Load3(Offset)),
+			asfloat(PreviousSplats.Load(Offset + 52u)), OpacityThreshold);
 	}
 	else
 	{

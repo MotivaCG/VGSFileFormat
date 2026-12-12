@@ -31,10 +31,12 @@
 +}
 --- a/VGS/Shaders/Private/SplatRenderer/VGSSplatCommon.ush
 +++ b/VGS/Shaders/Private/SplatRenderer/VGSSplatCommon.ush
-@@ -51,6 +51,32 @@
+@@ -49,6 +49,32 @@
+ float2 VGSSplatUnpackHalf2(uint Packed)
+ {
  	return float2(f16tof32(Packed & 0xFFFFu), f16tof32(Packed >> 16));
- }
- 
++}
++
 +// VGS: a unit vector in one word, octahedral, 16 bits a coordinate, over the whole sphere: a
 +// lit splat's view-space normal keeps its z, sign included (VGSSplatGBuffer.usf averages x, y
 +// and z, not x and y with z made up).
@@ -59,11 +61,9 @@
 +		P = (1.0f - abs(P.yx)) * select(P.xy >= 0.0f, 1.0f, -1.0f);
 +	}
 +	return normalize(float3(P, Z)); // z < 0 (towards the camera) is the folded half
-+}
-+
+ }
+ 
  struct FPackedShadedVGSSplatData
- {
- 	float ViewZ;
 --- a/VGS/Shaders/Private/SplatRenderer/VGSSplatDeepShadow.ush
 +++ b/VGS/Shaders/Private/SplatRenderer/VGSSplatDeepShadow.ush
 @@ -0,0 +1,48 @@
@@ -117,7 +117,7 @@
 +}
 --- a/VGS/Shaders/Private/SplatRenderer/VGSSplatGBuffer.usf
 +++ b/VGS/Shaders/Private/SplatRenderer/VGSSplatGBuffer.usf
-@@ -0,0 +1,379 @@
+@@ -0,0 +1,412 @@
 +// VGS: not Epic's. Writes a lit capture into Unreal's GBuffer, after the base pass and before
 +// lighting, as an opaque Default Lit surface: every light, the shadows other objects cast on
 +// it, the skylight, Lumen, ambient occlusion and fog then reach it as they reach a mesh.
@@ -125,7 +125,9 @@
 +// The splats have been drawn front to back into two targets (VGSSplatHardwareRasterize.usf,
 +// VGS_LIT): the colour, premultiplied, with transmittance in alpha; and the depth moments -
 +// linear depth and the view-space normal's x and y, each weighted by what reaches the camera,
-+// and transmittance again. A pixel gets the weighted means: one colour, one normal, one depth.
++// and transmittance again. Normals that face away from the pixel's viewing ray do not count
++// in the normal sum; every target keeps the colour's transmittance, so this does not expose hidden
++// layers. A pixel gets the weighted means: one colour, one normal, one depth.
 +// The GBuffer holds one opaque surface a pixel, so where the splats only partly cover it
 +// (edges, hair) it is written or not at random, as much as they cover; temporal
 +// anti-aliasing turns that back into a soft edge.
@@ -297,6 +299,51 @@
 +#endif
 +}
 +
++// Whether MainPS writes the surface at a pixel the splats cover this much (MinCoverage aside).
++bool VGSWritesSurface(float2 SvPositionXY, float Coverage)
++{
++	if (Dither != 0u)
++	{
++		return Coverage >= 0.999f || InterleavedGradientNoise(SvPositionXY, View.StateFrameIndexMod8) < Coverage;
++	}
++	return Coverage >= 0.5f;
++}
++
++// Camera motion at the capture's depth, plus the opacity-weighted object displacement
++// evaluated in the previous camera. The temporal jitter is removed once.
++ENCODED_VELOCITY_TYPE VGSCaptureVelocity(float4 SvPosition, float DeviceZ, int3 Pixel, float InvSurfaceCoverage)
++{
++	const float4 CurrentClip = float4(SvPositionToScreenPosition(SvPosition).xy, DeviceZ, 1.0f);
++	const float4 PreviousClip = mul(CurrentClip, View.ClipToPrevClipWithAA);
++	float3 Velocity = PreviousClip.w > 1e-6f ? Calculate3DVelocityBase(CurrentClip, PreviousClip, View.TemporalAAJitter.xy, View.TemporalAAJitter.zw) : 0;
++	Velocity.xy += NormalZTexture.Load(Pixel).gb * InvSurfaceCoverage;
++	return EncodeVelocityToTexture(Velocity, Deforming != 0u);
++}
++
++// The capture's motion where it covers a pixel too little for MainPS to write it (edges,
++// hair), over whatever is behind; only the velocity, at the capture's depth, where nothing
++// nearer is. Which pixels MainPS writes changes from frame to frame as the coverage there
++// hovers about its threshold, and temporal anti-aliasing turns that into a soft edge in the
++// colour; motion blur, which runs after it on this frame's depth and velocity, pulled what is
++// behind into the capture where the edge was not written (holes, smeared limbs). With the
++// motion over the whole of the capture's footprint the velocity it reads stays steady.
++void EdgeVelocityPS(
++	float4 SvPosition : SV_Position,
++	out ENCODED_VELOCITY_TYPE OutVelocity : SV_Target0,
++	out float OutDepth : SV_Depth)
++{
++	const int3 Pixel = int3((int2)SvPosition.xy, 0);
++	const float Coverage = 1.0f - SplatColorTexture.Load(Pixel).a;
++	if (Coverage < MinCoverage || VGSWritesSurface(SvPosition.xy, Coverage))
++	{
++		discard;
++	}
++	const float4 Moments = DepthMomentsTexture.Load(Pixel);
++	const float InvSurfaceCoverage = 1.0f / max(1.0f - Moments.a, 1e-4f);
++	OutDepth = ConvertToDeviceZ(Moments.r * InvSurfaceCoverage * ExpectedDepthScale);
++	OutVelocity = VGSCaptureVelocity(SvPosition, OutDepth, Pixel, InvSurfaceCoverage);
++}
++
 +void MainPS(
 +	float4 SvPosition : SV_Position,
 +	out float4 OutSceneColor : SV_Target0,
@@ -326,26 +373,18 @@
 +{
 +	const int3 Pixel = int3((int2)SvPosition.xy, 0);
 +	const float4 Moments = DepthMomentsTexture.Load(Pixel);
-+	const float Coverage = 1.0f - Moments.a;
-+	if (Coverage < MinCoverage)
-+	{
-+		discard;
-+	}
-+	if (Dither != 0u)
-+	{
-+		if (Coverage < 0.999f && InterleavedGradientNoise(SvPosition.xy, View.StateFrameIndexMod8) >= Coverage)
-+		{
-+			discard;
-+		}
-+	}
-+	else if (Coverage < 0.5f)
++	const float4 Splat = SplatColorTexture.Load(Pixel);
++	// All targets keep the same visibility weights. Only the normal's numerator is filtered
++	// by its surface confidence (VGSNormalVisibilityWeight); its length is normalized separately.
++	const float Coverage = 1.0f - Splat.a;
++	const float InvSurfaceCoverage = 1.0f / max(1.0f - Moments.a, 1e-4f);
++	if (Coverage < MinCoverage || !VGSWritesSurface(SvPosition.xy, Coverage))
 +	{
 +		discard;
 +	}
 +
 +	// The weighted means.
 +	const float InvCoverage = 1.0f / Coverage;
-+	const float4 Splat = SplatColorTexture.Load(Pixel);
 +	float3 Linear;
 +	if (BlendInSRGB != 0u)
 +	{
@@ -369,7 +408,7 @@
 +	// Match the visible front-to-back compositing weights. Selecting the nearest
 +	// splat above an individual alpha threshold can select a hidden/back layer and
 +	// creates discontinuous receiver depths (circular self-shadow acne).
-+	const float Depth = Moments.r * InvCoverage * ExpectedDepthScale;
++	const float Depth = Moments.r * InvSurfaceCoverage * ExpectedDepthScale;
 +	float3 ViewNormal = VGSPixelViewNormal(Pixel.xy, Moments);
 +	if (NormalSmoothing > 0.0f)
 +	{
@@ -379,13 +418,7 @@
 +
 +	OutDepth = ConvertToDeviceZ(Depth);
 +	OutCaptureMask = OutDepth; // zero outside captures; also the mixed reference depth
-+	// Camera motion at the actual receiver depth, plus the opacity-weighted object
-+	// displacement evaluated in the previous camera. The temporal jitter is removed once.
-+	const float4 CurrentClip = float4(SvPositionToScreenPosition(SvPosition).xy, OutDepth, 1.0f);
-+	const float4 PreviousClip = mul(CurrentClip, View.ClipToPrevClipWithAA);
-+	float3 Velocity = PreviousClip.w > 1e-6f ? Calculate3DVelocityBase(CurrentClip, PreviousClip, View.TemporalAAJitter.xy, View.TemporalAAJitter.zw) : 0;
-+	Velocity.xy += NormalZTexture.Load(Pixel).gb * InvCoverage;
-+	OutVelocity = EncodeVelocityToTexture(Velocity, Deforming != 0u);
++	OutVelocity = VGSCaptureVelocity(SvPosition, OutDepth, Pixel, InvSurfaceCoverage);
 +
 +#if VGS_SUBSTRATE_MATERIAL
 +	const float3 BaseColor = saturate(Linear);
@@ -550,7 +583,15 @@
 +}
 --- a/VGS/Shaders/Private/SplatRenderer/VGSSplatHardwareRasterize.usf
 +++ b/VGS/Shaders/Private/SplatRenderer/VGSSplatHardwareRasterize.usf
-@@ -36,6 +36,13 @@
+@@ -7,6 +7,7 @@
+ #include "/Engine/Private/BlueNoise.ush"
+ 
+ #include "VGSSplatCommon.ush"
++#include "VGSSplatSurfaceMoments.ush"
+ 
+ #ifndef USE_BLUE_NOISE
+ #define USE_BLUE_NOISE 0
+@@ -36,6 +37,13 @@
  #define GAUSSIAN_SPLAT_SUPERSAMPLE 0
  #endif // GAUSSIAN_SPLAT_SUPERSAMPLE
  
@@ -564,7 +605,7 @@
  float OpacityThreshold;
  float ExpectedDepthScale;
  float3 FalloffParameters;
-@@ -46,6 +53,10 @@
+@@ -46,6 +54,10 @@
  Buffer<uint> SortedIndexBuffer;
  #endif // !GAUSSIAN_SPLAT_GATHER_SHADED_SPLATS
  #endif // !GAUSSIAN_SPLAT_VERTEX_ATTRIBUTE_FETCH
@@ -575,7 +616,7 @@
  
  static const float2 QuadCorners[4] =
  {
-@@ -61,6 +72,10 @@
+@@ -61,6 +73,10 @@
  	float2 LocalUV : TEXCOORD0;
  	float4 Color : TEXCOORD1;
  	nointerpolation uint SplatIndex : TEXCOORD2;
@@ -586,7 +627,7 @@
  };
  
  FVertexOutput CreateVGSSplatVertex(FShadedVGSSplatData SplatData, uint VertexID, uint SplatIndex)
-@@ -74,6 +89,10 @@
+@@ -74,6 +90,10 @@
  		Output.LocalUV  = 0;
  		Output.Color = 0;
  		Output.SplatIndex = 0;
@@ -597,7 +638,7 @@
  		return Output;
  	}
  
-@@ -94,6 +113,10 @@
+@@ -94,6 +114,10 @@
  	Output.Position = float4(CornerNDC * W, SplatData.Position.z, W);
  	Output.Color = SplatData.Color;
  	Output.SplatIndex = SplatIndex;
@@ -608,7 +649,7 @@
  
  	return Output;
  }
-@@ -126,7 +149,12 @@
+@@ -126,7 +150,12 @@
  	PackedSplatData = ShadedVGSSplatBuffer[SplatIndex];
  #endif // GAUSSIAN_SPLAT_VERTEX_ATTRIBUTE_FETCH
  
@@ -622,7 +663,7 @@
  }
  
  #if GAUSSIAN_SPLAT_SUPERSAMPLE
-@@ -169,6 +197,9 @@
+@@ -169,6 +198,9 @@
  	, out float OutDepth : SV_Target1
  #elif WRITE_EXPECTED_DEPTH
  	, out float4 OutDepthMoments : SV_Target1
@@ -632,7 +673,7 @@
  #endif
  #if WRITE_VELOCITY
  	, out float4 OutVelocity : SV_Target1
-@@ -197,7 +228,9 @@
+@@ -197,7 +229,9 @@
  	}
  
  	// Premultiplied alpha
@@ -643,13 +684,25 @@
  
  #if WRITE_STOCHASTIC_DEPTH
  	#if USE_BLUE_NOISE
-@@ -209,7 +242,12 @@
+@@ -209,7 +243,24 @@
  	
  #elif WRITE_EXPECTED_DEPTH
  	float LinearZ = ConvertFromDeviceZ(Input.Position.z) / ExpectedDepthScale;
 +#if VGS_LIT
-+	OutDepthMoments = float4(LinearZ, Input.ViewNormal.xy, 1.0f) * SrcAlpha; // VGS CHANGE
-+	OutNormalZ = float4(Input.ViewNormal.z, Input.ObjectMotion, 1.0f) * SrcAlpha;
++	// VGS CHANGE: filter the normal, keeping the colour's actual transmittance in BOTH
++	// targets. Reducing alpha with normal confidence would expose progressively deeper
++	// layers, allowing back-facing normals to dominate faint skin.
++	// Depth and motion must describe the same visible layers as the colour.
++	// Evaluate at this pixel, not the splat centre: a wide splat can cross a grazing ray.
++	// SV_Position.w here is reciprocal clip W; force 1 to obtain unscaled NDC coordinates.
++	float3 Ray = float3(0.0f, 0.0f, 1.0f);
++	if (!IsOrthoProjection(View.ViewToClip))
++	{
++		const float2 Screen = SvPositionToScreenPosition(float4(Input.Position.xyz, 1.0f)).xy;
++		Ray = normalize(mul(float4(Screen, 1.0f, 1.0f), View.ClipToView).xyz);
++	}
++	VGSWriteSurfaceMoments(LinearZ, Input.ViewNormal, Input.ObjectMotion, SrcAlpha, VGSNormalVisibilityWeight(Input.ViewNormal, Ray),
++		OutDepthMoments, OutNormalZ);
 +#else
  	OutDepthMoments = float4(LinearZ * SrcAlpha, 0.0f, 0.0f, SrcAlpha);
 +#endif // VGS_LIT
@@ -658,10 +711,11 @@
  #if WRITE_VELOCITY
 --- a/VGS/Shaders/Private/SplatRenderer/VGSSplatInverseToneCurvePostBlend.usf
 +++ b/VGS/Shaders/Private/SplatRenderer/VGSSplatInverseToneCurvePostBlend.usf
-@@ -34,6 +34,15 @@
+@@ -33,6 +33,15 @@
+ 
  // Per-axis grid size of the (cubic) LUT.
  float InverseToneCurveLUTEdge;
- 
++
 +// VGS CHANGE: the capture's intensity, a scale on its linear colour; and whether the
 +// scratch holds sRGB values (1, VGSSplatShading.usf, BlendInSRGB) or Epic's linear ones (0);
 +// 2 is a target several proxies shared (tile rendering), holding each splat's final colour
@@ -670,10 +724,9 @@
 +uint BlendInSRGB;
 +
 +#include "VGSSplatGrade.ush" // VGS CHANGE: Grade, Tint, GradeActive and the sRGB curves
-+
+ 
  // Working color space -> sRGB linear. The LUT is baked against sRGB primaries (D65),
  // so non-sRGB projects must transform before sampling. The reverse transform ships
- // as SRGBColorToWorkingColorSpace in ColorSpace.ush.
 @@ -148,23 +157,52 @@
  		return;
  	}
@@ -742,7 +795,7 @@
  }
 --- a/VGS/Shaders/Private/SplatRenderer/VGSSplatLightShadow.usf
 +++ b/VGS/Shaders/Private/SplatRenderer/VGSSplatLightShadow.usf
-@@ -0,0 +1,143 @@
+@@ -0,0 +1,170 @@
 +// VGS: optical depth in 64 light-space bins, followed by a prefix scan. The
 +// resulting transmittance is sampled at the receiver depth by a UE Light Function.
 +#include "/Engine/Private/Common.ush"
@@ -751,6 +804,11 @@
 +#if VGS_DEEP_SHADOW_MAP
 +ByteAddressBuffer Splats;
 +float4x4 LocalToLight;
++float4x4 LightToLocal;
++StructuredBuffer<uint> Normals;
++uint HasNormals;
++float3 LocalCenter;
++float ShadowInset;
 +Buffer<uint4> ClusterBoxes;
 +uint NumClusters;
 +uint NumSplats;
@@ -825,8 +883,30 @@
 +	VGSLightLoadSplat(Splat, Centre, Scale, Rotation, Opacity);
 +	Opacity = saturate(Opacity * OpacityScale);
 +	if (Opacity < 2.0f / 255.0f) return;
-+	Centre = mul(float4(Centre, 1), LocalToLight).xyz;
 +	const float4 Q = normalize(Rotation);
++	// Match the native shadow casters: push their surface inward, in centimetres.
++	// Faint volumetric splats otherwise shadow their own opaque receiver surface.
++	const uint Word = HasNormals != 0u ? Normals[Splat] : 0u;
++	float3 Outward;
++	if (Word != 0u)
++	{
++		float2 P = (float2(Word & 65535u, Word >> 16) - 1.0f) / 65534.0f * 2.0f - 1.0f;
++		const float Z = 1.0f - abs(P.x) - abs(P.y);
++		if (Z < 0.0f) P = (1.0f - abs(P.yx)) * select(P >= 0.0f, 1.0f, -1.0f);
++		Outward = normalize(float3(P, Z));
++	}
++	else
++	{
++		const uint Axis = Scale.x <= Scale.y ? (Scale.x <= Scale.z ? 0u : 2u) : (Scale.y <= Scale.z ? 1u : 2u);
++		Outward = VGSLightAxis(Q, Axis);
++	}
++	if (Word == 0u || HasNormals == 2u)
++	{
++		Outward *= dot(Outward, Centre - LocalCenter) < 0.0f ? -1.0f : 1.0f;
++	}
++	Centre = mul(float4(Centre, 1), LocalToLight).xyz;
++	const float3 LightNormal = mul((float3x3)LightToLocal, Outward);
++	Centre -= LightNormal * (ShadowInset / max(length(LightNormal), 1e-12f));
 +	const float3 B0 = mul(VGSLightAxis(Q, 0u) * Scale.x * PointScale, (float3x3)LocalToLight);
 +	const float3 B1 = mul(VGSLightAxis(Q, 1u) * Scale.y * PointScale, (float3x3)LocalToLight);
 +	const float3 B2 = mul(VGSLightAxis(Q, 2u) * Scale.z * PointScale, (float3x3)LocalToLight);
@@ -901,6 +981,18 @@
 + // Another renderer or single-layer water may have replaced the surface since our base pass.
 + if (Color.a <= 0.0f || MixDepth.Load(Pixel) != SceneDepth.Load(Pixel)) discard;
 +}
+--- a/VGS/Shaders/Private/SplatRenderer/VGSSplatMotion.ush
++++ b/VGS/Shaders/Private/SplatRenderer/VGSSplatMotion.ush
+@@ -0,0 +1,9 @@
++// VGS: a newly visible record has no previous deformation, but retains actor motion.
++#pragma once
++
++float3 VGSPreviousSplatPosition(float3 Position, float3 PreviousPosition, float PreviousOpacity, float OpacityThreshold)
++{
++	// The default shading threshold is zero. Comparing with '< threshold' alone accepts
++	// inactive records (zero opacity and a dummy position at the origin) as motion history.
++	return PreviousOpacity > 0.0f && PreviousOpacity >= OpacityThreshold ? PreviousPosition : Position;
++}
 --- a/VGS/Shaders/Private/SplatRenderer/VGSSplatMotionDebug.usf
 +++ b/VGS/Shaders/Private/SplatRenderer/VGSSplatMotionDebug.usf
 @@ -0,0 +1,21 @@
@@ -925,9 +1017,34 @@
 +	if (Pixels > 0.05f) InterlockedAdd(MotionStats[1], 1u);
 +	InterlockedMax(MotionStats[2], uint(min(Pixels * 1000.0f, 100000000.0f)));
 +}
+--- a/VGS/Shaders/Private/SplatRenderer/VGSSplatMotionTest.usf
++++ b/VGS/Shaders/Private/SplatRenderer/VGSSplatMotionTest.usf
+@@ -0,0 +1,14 @@
++// Regression: zero opacity is absent history even with the default zero threshold.
++#include "/Engine/Public/Platform.ush"
++#include "VGSSplatMotion.ush"
++
++void MainPS(float4 Position : SV_Position, out float4 Color : SV_Target0)
++{
++	const uint Case = uint(Position.x);
++	const float PreviousOpacity = Case < 2u ? 0.0f : 0.2f;
++	const float Threshold = Case == 1u || Case == 3u ? 0.2f : 0.0f;
++	const float3 Current = float3(2, 3, 4);
++	const float3 Previous = VGSPreviousSplatPosition(Current, float3(0, 0, 0), PreviousOpacity, Threshold);
++	// Actor translation remains valid when a splat is born. Only deformation is absent.
++	Color = float4((Current + float3(5, 0, 0)) - (Previous + float3(3, 0, 0)), 1);
++}
 --- a/VGS/Shaders/Private/SplatRenderer/VGSSplatShading.usf
 +++ b/VGS/Shaders/Private/SplatRenderer/VGSSplatShading.usf
-@@ -70,6 +70,39 @@
+@@ -13,6 +13,7 @@
+ #include "/Plugin/VGS/Private/SplatRenderer/SphericalGaussianCommon.ush"
+ 
+ #include "VGSSplatCommon.ush"
++#include "VGSSplatMotion.ush"
+ 
+ #ifndef SH_DEGREE
+ #define SH_DEGREE 3
+@@ -70,6 +71,39 @@
  
  // Spherical harmonics
  uint SHCoordinateSpace;
@@ -967,7 +1084,7 @@
  
  // Per-component overrides
  float PointScaleFactor;
-@@ -80,6 +113,85 @@
+@@ -80,6 +114,84 @@
  
  // Output
  RWStructuredBuffer<FPackedShadedVGSSplatData> RWShadedVGSSplatBuffer;
@@ -995,9 +1112,8 @@
 +	if (MotionHistoryValid == 2u) PreviousPosition = Position; // actor motion only, without record correspondence
 +	else if (BufferFormat == 0)
 +	{
-+		// A record that has just been born has no previous visible position.
-+		if (asfloat(PreviousSplats.Load(Offset + 52u)) < OpacityThreshold) return 0;
-+		PreviousPosition = asfloat(PreviousSplats.Load3(Offset));
++		PreviousPosition = VGSPreviousSplatPosition(Position, asfloat(PreviousSplats.Load3(Offset)),
++			asfloat(PreviousSplats.Load(Offset + 52u)), OpacityThreshold);
 +	}
 +	else
 +	{
@@ -1452,6 +1568,44 @@
 +}
 +
 +#include "/Engine/Private/VertexFactoryDefaultInterface.ush"
+--- a/VGS/Shaders/Private/SplatRenderer/VGSSplatSurfaceMoments.ush
++++ b/VGS/Shaders/Private/SplatRenderer/VGSSplatSurfaceMoments.ush
+@@ -0,0 +1,17 @@
++// VGS: normal confidence filters the numerator, never visibility of deeper layers.
++#pragma once
++
++float VGSNormalVisibilityWeight(float3 Normal, float3 ViewRay)
++{
++	// An opaque visible surface cannot use a back-facing layer's outward normal.
++	// Fade grazing contributions continuously instead of allowing a residual back layer.
++	return saturate(-dot(Normal, ViewRay) * 4.0f);
++}
++
++void VGSWriteSurfaceMoments(float LinearZ, float3 Normal, float2 Motion, float Alpha, float NormalWeight,
++	out float4 Moments, out float4 NormalAndMotion)
++{
++	const float NormalAlpha = Alpha * NormalWeight;
++	Moments = float4(LinearZ * Alpha, Normal.xy * NormalAlpha, Alpha);
++	NormalAndMotion = float4(Normal.z * NormalAlpha, Motion * Alpha, Alpha);
++}
+--- a/VGS/Shaders/Private/SplatRenderer/VGSSplatSurfaceMomentsTest.usf
++++ b/VGS/Shaders/Private/SplatRenderer/VGSSplatSurfaceMomentsTest.usf
+@@ -0,0 +1,15 @@
++// Development regression: the real lit moments, blended through faint front/back layers.
++#include "/Engine/Public/Platform.ush"
++#include "VGSSplatSurfaceMoments.ush"
++uint TestLayer;
++
++void MainPS(float4 Position : SV_Position,
++	out float4 Color : SV_Target0, out float4 Moments : SV_Target1, out float4 NormalAndMotion : SV_Target2)
++{
++	const bool Front = TestLayer == 0u;
++	const float Alpha = 0.05f;
++	Color = Alpha;
++	const float3 Normal = float3(0, 0, Front ? -1.0f : 1.0f);
++	VGSWriteSurfaceMoments(1.0f, Normal, float2(0.01f, -0.02f),
++		Alpha, VGSNormalVisibilityWeight(Normal, float3(0, 0, 1)), Moments, NormalAndMotion);
++}
 --- a/VGS/Shaders/Private/SplatRenderer/VGSSplatTileRasterize.usf
 +++ b/VGS/Shaders/Private/SplatRenderer/VGSSplatTileRasterize.usf
 @@ -84,6 +84,8 @@
@@ -1493,7 +1647,7 @@
 +class FSceneView;
 +class FRHITexture;
 +
-+#define SPLAT_RENDERER_SHARE_ABI 1
++#define SPLAT_RENDERER_SHARE_ABI 2
 +
 +class ISplatRendererShare : public IModularFeature
 +{
@@ -1632,7 +1786,7 @@
  
  	FBox3f LocalBounds = FBox3f(EForceInit::ForceInit);
  
-@@ -54,8 +65,44 @@
+@@ -54,8 +65,45 @@
  	float OpacityScale = 1.0f;
  
  	bool bVisible = true;
@@ -1674,10 +1828,11 @@
 +	// VGS CHANGE: casts a shadow (its component's Cast Shadow), for the renderer's own shadow
 +	// map (VGSSplatLightShadow.h); Unreal's shadow maps take it through its scene proxy.
 +	bool bCastShadow = false;
++	float ShadowInset = 3.0f; // cm, also applied to the own deep shadow map's casters
  
  	bool HasClusters() const { return NumClusters > 0 && ClusterBuffer.IsValid(); }
  	int32 GetFinestLODLevel() const { return FinestLODLevel; }
-@@ -88,4 +135,38 @@
+@@ -88,4 +136,38 @@
  		FRDGTextureRef SceneDepthTexture,
  		FRDGTextureRef SceneVelocityTexture
  	);
@@ -1913,7 +2068,7 @@
  
  #define UE_API VGSSPLATRENDERER_API
  
-@@ -29,11 +33,22 @@
+@@ -29,10 +33,21 @@
   */
  DECLARE_MULTICAST_DELEGATE_ThreeParams(FOnCollectVGSSplatProxies, FRDGBuilder&, const FSceneView&, TArray<const FVGSSplatRenderProxy*>&);
  
@@ -1929,13 +2084,12 @@
  {
  	/** Binds a source to the splat renderer of World. Callable from the game thread or a game thread task; no-op for worlds without one. */
  	UE_API void RegisterExternalProxySource(UWorld* World, FOnCollectVGSSplatProxies::FDelegate&& Source);
- 
++
 +	/** VGS CHANGE: as above, with what the source does before each view family is drawn. */
 +	UE_API void RegisterExternalProxySource(UWorld* World, FOnCollectVGSSplatProxies::FDelegate&& Source, FOnPrepareVGSSplatSources::FDelegate&& Prepare);
-+
+ 
  	/** The splat renderer of World, or null if it has none. Not exported; callers in other modules use the entry points above. */
  	FVGSSplatViewExtension* FindViewExtension(UWorld* World);
- }
 @@ -46,24 +61,45 @@
  
  	virtual void SetupViewFamily(FSceneViewFamily& InViewFamily) override;
@@ -1989,6 +2143,158 @@
  };
  
  #undef UE_API
+--- a/VGS/Source/VGSSplatRenderer/Private/Tests/VGSSplatMotionTests.cpp
++++ b/VGS/Source/VGSSplatRenderer/Private/Tests/VGSSplatMotionTests.cpp
+@@ -0,0 +1,59 @@
++// VGS: production motion-history selection, executed on the GPU at zero/nonzero thresholds.
++#include "CoreTypes.h"
++#if WITH_DEV_AUTOMATION_TESTS
++#include "GlobalShader.h"
++#include "Misc/AutomationTest.h"
++#include "PixelShaderUtils.h"
++#include "RenderGraphUtils.h"
++#include "RenderingThread.h"
++#include "RHIGPUReadback.h"
++
++class FVGSSplatMotionTestPS : public FGlobalShader
++{
++public:
++	DECLARE_GLOBAL_SHADER(FVGSSplatMotionTestPS);
++	SHADER_USE_PARAMETER_STRUCT(FVGSSplatMotionTestPS, FGlobalShader);
++	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
++		RENDER_TARGET_BINDING_SLOTS()
++	END_SHADER_PARAMETER_STRUCT()
++};
++IMPLEMENT_GLOBAL_SHADER(FVGSSplatMotionTestPS,
++	"/Plugin/VGS/Private/SplatRenderer/VGSSplatMotionTest.usf", "MainPS", SF_Pixel);
++
++IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVGSSplatMotionTest,
++	VGSSPLAT_PLUGIN_NAME TEXT(".Lighting.MotionBirthVisibility"),
++	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
++
++bool FVGSSplatMotionTest::RunTest(const FString&)
++{
++	TArray<FLinearColor> Values;
++	ENQUEUE_RENDER_COMMAND(VGSSplatTestMotionBirth)([&Values](FRHICommandListImmediate& RHICmdList)
++	{
++		FRDGBuilder Graph(RHICmdList);
++		FRDGTextureRef Target = Graph.CreateTexture(FRDGTextureDesc::Create2D(FIntPoint(4, 1), PF_FloatRGBA,
++			FClearValueBinding::Black, TexCreate_RenderTargetable | TexCreate_ShaderResource), TEXT("VGS.Test.MotionBirth"));
++		auto* P = Graph.AllocParameters<FVGSSplatMotionTestPS::FParameters>();
++		P->RenderTargets[0] = FRenderTargetBinding(Target, ERenderTargetLoadAction::EClear);
++		TShaderMapRef<FVGSSplatMotionTestPS> Shader(GetGlobalShaderMap(GMaxRHIFeatureLevel));
++		FPixelShaderUtils::AddFullscreenPass(Graph, GetGlobalShaderMap(GMaxRHIFeatureLevel),
++			RDG_EVENT_NAME("VGS.Test.MotionBirth"), Shader, P, FIntRect(0, 0, 4, 1));
++		FRHIGPUTextureReadback Readback(TEXT("VGS.Test.MotionBirthReadback"));
++		AddEnqueueCopyPass(Graph, &Readback, Target);
++		Graph.Execute();
++		RHICmdList.SubmitAndBlockUntilGPUIdle();
++		RHICmdList.ImmediateFlush(EImmediateFlushType::FlushRHIThread);
++		if (!Readback.IsReady()) return;
++		int32 Pitch = 0;
++		const auto* Pixels = static_cast<const FFloat16Color*>(Readback.Lock(Pitch));
++		for (int32 Case = 0; Case < 4; ++Case) Values.Add(Pixels[Case].GetFloats());
++		Readback.Unlock();
++	});
++	FlushRenderingCommands();
++	if (!TestEqual(TEXT("Four GPU history cases read back"), Values.Num(), 4)) return false;
++	TestTrue(TEXT("A born splat at the default zero threshold keeps only actor motion"), Values[0].Equals(FLinearColor(2, 0, 0, 1), 0.001f));
++	TestTrue(TEXT("A born splat at a positive threshold keeps only actor motion"), Values[1].Equals(FLinearColor(2, 0, 0, 1), 0.001f));
++	TestTrue(TEXT("An existing splat keeps deformation as well as actor motion"), Values[2].Equals(FLinearColor(4, 3, 4, 1), 0.001f));
++	TestTrue(TEXT("Opacity at a positive threshold is valid history"), Values[3].Equals(FLinearColor(4, 3, 4, 1), 0.001f));
++	return true;
++}
++#endif
+--- a/VGS/Source/VGSSplatRenderer/Private/Tests/VGSSplatSurfaceMomentsTests.cpp
++++ b/VGS/Source/VGSSplatRenderer/Private/Tests/VGSSplatSurfaceMomentsTests.cpp
+@@ -0,0 +1,87 @@
++// VGS: exercises the production normal-moment writer and hardware UNDER blending.
++#include "CoreTypes.h"
++#if WITH_DEV_AUTOMATION_TESTS
++#include "GlobalShader.h"
++#include "Misc/AutomationTest.h"
++#include "PixelShaderUtils.h"
++#include "RenderGraphUtils.h"
++#include "RenderingThread.h"
++#include "RHIGPUReadback.h"
++#include "RHIStaticStates.h"
++
++class FVGSSplatSurfaceMomentsTestPS : public FGlobalShader
++{
++public:
++	DECLARE_GLOBAL_SHADER(FVGSSplatSurfaceMomentsTestPS);
++	SHADER_USE_PARAMETER_STRUCT(FVGSSplatSurfaceMomentsTestPS, FGlobalShader);
++	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
++		SHADER_PARAMETER(uint32, TestLayer)
++		RENDER_TARGET_BINDING_SLOTS()
++	END_SHADER_PARAMETER_STRUCT()
++};
++IMPLEMENT_GLOBAL_SHADER(FVGSSplatSurfaceMomentsTestPS,
++	"/Plugin/VGS/Private/SplatRenderer/VGSSplatSurfaceMomentsTest.usf", "MainPS", SF_Pixel);
++
++IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVGSSplatSurfaceMomentsTest,
++	VGSSPLAT_PLUGIN_NAME TEXT(".Lighting.SurfaceMomentVisibility"),
++	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
++
++bool FVGSSplatSurfaceMomentsTest::RunTest(const FString&)
++{
++	TArray<FLinearColor> Values;
++	ENQUEUE_RENDER_COMMAND(VGSSplatTestSurfaceMoments)([&Values](FRHICommandListImmediate& RHICmdList)
++	{
++		FRDGBuilder Graph(RHICmdList);
++		FRDGTextureRef Targets[3];
++		for (int32 Index = 0; Index < 3; ++Index)
++		{
++			Targets[Index] = Graph.CreateTexture(FRDGTextureDesc::Create2D(FIntPoint(4), PF_FloatRGBA,
++				FClearValueBinding(FLinearColor(0, 0, 0, 1)), TexCreate_RenderTargetable | TexCreate_ShaderResource),
++				Index == 0 ? TEXT("VGS.Test.Color") : Index == 1 ? TEXT("VGS.Test.Moments") : TEXT("VGS.Test.NormalMotion"));
++		}
++		TShaderMapRef<FVGSSplatSurfaceMomentsTestPS> Shader(GetGlobalShaderMap(GMaxRHIFeatureLevel));
++		// One faint front surface, then many low-confidence back surfaces. They must not
++		// become more visible because their normals have less confidence.
++		for (uint32 Layer = 0; Layer < 65; ++Layer)
++		{
++			auto* P = Graph.AllocParameters<FVGSSplatSurfaceMomentsTestPS::FParameters>();
++			P->TestLayer = Layer;
++			for (int32 Index = 0; Index < 3; ++Index)
++				P->RenderTargets[Index] = FRenderTargetBinding(Targets[Index], Layer == 0 ? ERenderTargetLoadAction::EClear : ERenderTargetLoadAction::ELoad);
++			FPixelShaderUtils::AddFullscreenPass(Graph, GetGlobalShaderMap(GMaxRHIFeatureLevel),
++				RDG_EVENT_NAME("VGS.Test.SurfaceLayer"), Shader, P, FIntRect(0, 0, 4, 4),
++				TStaticBlendState<
++					CW_RGBA, BO_Add, BF_DestAlpha, BF_One, BO_Add, BF_Zero, BF_InverseSourceAlpha,
++					CW_RGBA, BO_Add, BF_DestAlpha, BF_One, BO_Add, BF_Zero, BF_InverseSourceAlpha,
++					CW_RGBA, BO_Add, BF_DestAlpha, BF_One, BO_Add, BF_Zero, BF_InverseSourceAlpha>::GetRHI());
++		}
++		FRHIGPUTextureReadback Color(TEXT("VGS.Test.ColorReadback"));
++		FRHIGPUTextureReadback Moments(TEXT("VGS.Test.MomentsReadback"));
++		FRHIGPUTextureReadback NormalMotion(TEXT("VGS.Test.NormalReadback"));
++		FRHIGPUTextureReadback* Readbacks[] = {&Color, &Moments, &NormalMotion};
++		for (int32 Index = 0; Index < 3; ++Index) AddEnqueueCopyPass(Graph, Readbacks[Index], Targets[Index]);
++		Graph.Execute();
++		RHICmdList.SubmitAndBlockUntilGPUIdle();
++		RHICmdList.ImmediateFlush(EImmediateFlushType::FlushRHIThread);
++		for (FRHIGPUTextureReadback* Readback : Readbacks)
++		{
++			if (!Readback->IsReady()) return;
++			int32 Pitch = 0;
++			const auto* Pixels = static_cast<const FFloat16Color*>(Readback->Lock(Pitch));
++			Values.Add(Pixels[2 * Pitch + 2].GetFloats());
++			Readback->Unlock();
++		}
++	});
++	FlushRenderingCommands();
++	if (!TestEqual(TEXT("Three GPU targets read back"), Values.Num(), 3)) return false;
++	TestTrue(TEXT("Depth and normal targets preserve color transmittance"),
++		FMath::IsNearlyEqual(Values[0].A, Values[1].A, 0.0005f) && FMath::IsNearlyEqual(Values[0].A, Values[2].A, 0.0005f));
++	TestTrue(TEXT("Back layers cannot reverse the front surface normal"), Values[2].R < -0.01f);
++	TestTrue(TEXT("Back-facing normals contribute nothing even behind a faint front surface"), FMath::IsNearlyEqual(Values[2].R, -0.05f, 0.001f));
++	const float Coverage = 1.0f - Values[0].A;
++	TestTrue(TEXT("Expected depth uses visible coverage"), FMath::IsNearlyEqual(Values[1].R / Coverage, 1.0f, 0.005f));
++	TestTrue(TEXT("Motion uses visible coverage"), FMath::IsNearlyEqual(Values[2].G / Coverage, 0.01f, 0.0002f)
++		&& FMath::IsNearlyEqual(Values[2].B / Coverage, -0.02f, 0.0003f));
++	return true;
++}
++#endif
 --- a/VGS/Source/VGSSplatRenderer/Private/VGSSplatInverseToneCurveLUT.cpp
 +++ b/VGS/Source/VGSSplatRenderer/Private/VGSSplatInverseToneCurveLUT.cpp
 @@ -6,156 +6,103 @@
@@ -2021,31 +2327,7 @@
 +			{ EInverseToneCurveLUTVariant::Filmic,            TEXT("UE_InverseFilmicTC.vgslut") },
 +			{ EInverseToneCurveLUTVariant::FilmicExpandGamut, TEXT("UE_InverseFilmicTC_Full.vgslut") },
  		};
--	}
--
--	/** One per-variant render-thread cache slot: the stable texture reference and one-shot load guard. */
--	struct FInverseToneCurveLUTRenderThreadCacheSlot
--	{
--		/** Stable RHI texture reference. */
--		FTextureReferenceRHIRef TextureReferenceRHI;
- 
--		/** Render-thread only; gates the one-shot load dispatch. */
--		bool bLoadRequested = false;
--	};
--
--	/** Render-thread state may be weakly referenced by queued commands after the cache starts shutting down. */
--	struct FInverseToneCurveLUTRenderThreadState
--	{
--		/** Per-variant render-thread cache slots. */
--		TSortedMap<EInverseToneCurveLUTVariant, FInverseToneCurveLUTRenderThreadCacheSlot> CacheSlots;
--
--		/** Set during module shutdown so queued render-thread work can early-out. */
--		FThreadSafeBool bShuttingDown = false;
--	};
--
--	FInverseToneCurveLUTCache::FInverseToneCurveLUTCache()
--		: RenderThreadState(MakeShared<FInverseToneCurveLUTRenderThreadState, ESPMode::ThreadSafe>())
--	{
++
 +		// "VLUT", edge, channels (3, half floats), unpacked bytes, then a zlib stream of the
 +		// texels, x fastest (pack_inverse_tone_curve_luts.py). Returns RGBA16F texels.
 +		bool ReadLUT(const FString& Path, uint32& OutEdge, TArray<uint16>& OutRGBA)
@@ -2083,8 +2365,32 @@
 +		}
  	}
  
+-	/** One per-variant render-thread cache slot: the stable texture reference and one-shot load guard. */
+-	struct FInverseToneCurveLUTRenderThreadCacheSlot
+-	{
+-		/** Stable RHI texture reference. */
+-		FTextureReferenceRHIRef TextureReferenceRHI;
+-
+-		/** Render-thread only; gates the one-shot load dispatch. */
+-		bool bLoadRequested = false;
+-	};
+-
+-	/** Render-thread state may be weakly referenced by queued commands after the cache starts shutting down. */
+-	struct FInverseToneCurveLUTRenderThreadState
+-	{
+-		/** Per-variant render-thread cache slots. */
+-		TSortedMap<EInverseToneCurveLUTVariant, FInverseToneCurveLUTRenderThreadCacheSlot> CacheSlots;
+-
+-		/** Set during module shutdown so queued render-thread work can early-out. */
+-		FThreadSafeBool bShuttingDown = false;
+-	};
+-
+-	FInverseToneCurveLUTCache::FInverseToneCurveLUTCache()
+-		: RenderThreadState(MakeShared<FInverseToneCurveLUTRenderThreadState, ESPMode::ThreadSafe>())
+-	{
+-	}
 +	FInverseToneCurveLUTCache::FInverseToneCurveLUTCache() = default;
-+
+ 
  	FInverseToneCurveLUTCache::~FInverseToneCurveLUTCache()
  	{
 -		// Assets holds UObject strong pointers, so the cache must only ever be destroyed on the game thread.
@@ -2115,18 +2421,30 @@
  		checkSlow(IsInRenderingThread());
 -		TSharedPtr<FInverseToneCurveLUTRenderThreadState, ESPMode::ThreadSafe> LocalRenderThreadState = RenderThreadState;
 -		if (!LocalRenderThreadState.IsValid() || LocalRenderThreadState->bShuttingDown)
--		{
--			return nullptr;
--		}
--
--		// Derive the variant from the bool for now.
- 		const EInverseToneCurveLUTVariant Variant = static_cast<EInverseToneCurveLUTVariant>(bInvertExpandGamut);
--		FInverseToneCurveLUTRenderThreadCacheSlot& Slot = LocalRenderThreadState->CacheSlots.FindOrAdd(Variant);
--
--		if (Slot.TextureReferenceRHI)
++		const EInverseToneCurveLUTVariant Variant = static_cast<EInverseToneCurveLUTVariant>(bInvertExpandGamut);
 +		FSlot& Slot = Slots.FindOrAdd(Variant);
 +		if (Slot.Texture.IsValid() || Slot.bTried)
  		{
++			return Slot.Texture.GetReference();
++		}
++		Slot.bTried = true;
++
++		const TSharedPtr<IPlugin> Plugin = IPluginManager::Get().FindPlugin(VGSSPLAT_PLUGIN_NAME);
++		const FString Path = Plugin.IsValid() ? FPaths::Combine(Plugin->GetBaseDir(), TEXT("Resources"), TEXT("InverseToneCurve"), GLUTFiles[Variant]) : FString();
++		uint32 Edge = 0;
++		TArray<uint16> Texels;
++		if (!ReadLUT(Path, Edge, Texels))
++		{
++			UE_LOG(LogVGSSplat, Warning, TEXT("Inverse tone curve LUT not found or unreadable at %s; splats are composited without it."), *Path);
+ 			return nullptr;
+ 		}
+ 
+-		// Derive the variant from the bool for now.
+-		const EInverseToneCurveLUTVariant Variant = static_cast<EInverseToneCurveLUTVariant>(bInvertExpandGamut);
+-		FInverseToneCurveLUTRenderThreadCacheSlot& Slot = LocalRenderThreadState->CacheSlots.FindOrAdd(Variant);
+-
+-		if (Slot.TextureReferenceRHI)
+-		{
 -			if (FRHITexture* ReferencedTexture = Slot.TextureReferenceRHI->GetReferencedTexture())
 -			{
 -				if (FRHITexture* ReferencedTexture3D = ReferencedTexture->GetTexture3D())
@@ -2138,17 +2456,10 @@
 -			// Keep the stable reference cached. The engine may update what it references after
 -			// load/streaming/resource recreation; resolve the actual texture again next frame.
 -			return nullptr;
-+			return Slot.Texture.GetReference();
- 		}
-+		Slot.bTried = true;
- 
+-		}
+-
 -		if (!Slot.bLoadRequested)
-+		const TSharedPtr<IPlugin> Plugin = IPluginManager::Get().FindPlugin(VGSSPLAT_PLUGIN_NAME);
-+		const FString Path = Plugin.IsValid() ? FPaths::Combine(Plugin->GetBaseDir(), TEXT("Resources"), TEXT("InverseToneCurve"), GLUTFiles[Variant]) : FString();
-+		uint32 Edge = 0;
-+		TArray<uint16> Texels;
-+		if (!ReadLUT(Path, Edge, Texels))
- 		{
+-		{
 -			Slot.bLoadRequested = true;
 -
 -			// Pinning the cache itself proves `this` (and Assets) is alive and keeps it so for the whole task.
@@ -2204,10 +2515,8 @@
 -						}
 -					});
 -			});
-+			UE_LOG(LogVGSSplat, Warning, TEXT("Inverse tone curve LUT not found or unreadable at %s; splats are composited without it."), *Path);
-+			return nullptr;
- 		}
- 
+-		}
+-
 -		return nullptr;
 +		FRHICommandListImmediate& RHICmdList = FRHICommandListExecutor::GetImmediateCommandList();
 +		const FRHITextureCreateDesc Desc = FRHITextureCreateDesc::Create3D(TEXT("VGSSplat.InverseToneCurveLUT"), Edge, Edge, Edge, PF_FloatRGBA)
@@ -2287,7 +2596,7 @@
  }
 --- a/VGS/Source/VGSSplatRenderer/Private/VGSSplatLightShadow.cpp
 +++ b/VGS/Source/VGSSplatRenderer/Private/VGSSplatLightShadow.cpp
-@@ -0,0 +1,281 @@
+@@ -0,0 +1,311 @@
 +// VGS: depth-resolved splat shadows, consumed by a Light Function before lighting.
 +#include "VGSSplatLightShadow.h"
 +#include "VGSSplatRenderPipeline.h"
@@ -2300,6 +2609,7 @@
 +#include "ScenePrivate.h"
 +#include "TextureResource.h"
 +#include "DataDrivenShaderPlatformInfo.h"
++#include "SystemTextures.h"
 +
 +static TAutoConsoleVariable<float> CVarVGSSplatShadowTexelSize(
 +	TEXT("r.VGSSplat.Shadow.TexelSize"),
@@ -2366,6 +2676,11 @@
 +	SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<uint>, NearestDepth)
 +	SHADER_PARAMETER_RDG_BUFFER_SRV(ByteAddressBuffer, Splats)
 +	SHADER_PARAMETER(FMatrix44f, LocalToLight)
++	SHADER_PARAMETER(FMatrix44f, LightToLocal)
++	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint>, Normals)
++	SHADER_PARAMETER(uint32, HasNormals)
++	SHADER_PARAMETER(FVector3f, LocalCenter)
++	SHADER_PARAMETER(float, ShadowInset)
 +	SHADER_PARAMETER_RDG_BUFFER_SRV(Buffer<uint4>, ClusterBoxes) // quantized records' clusters, VGSSplatClusterBoxes.ush
 +	SHADER_PARAMETER(uint32, NumClusters)
 +	SHADER_PARAMETER(uint32, NumSplats)
@@ -2463,6 +2778,13 @@
 +		P->NearestDepth = GraphBuilder.CreateUAV(NearestDepth);
 +		P->Splats = GraphBuilder.CreateSRV(GraphBuilder.RegisterExternalBuffer(Proxy->GpuBuffer));
 +		P->LocalToLight = FMatrix44f(FMatrix(Proxy->LocalToWorld) * WorldToLight);
++		P->LightToLocal = P->LocalToLight.Inverse();
++		const bool bHasNormals = Proxy->NormalBuffer.IsValid();
++		P->Normals = GraphBuilder.CreateSRV(bHasNormals ? GraphBuilder.RegisterExternalBuffer(Proxy->NormalBuffer)
++			: GSystemTextures.GetDefaultStructuredBuffer(GraphBuilder, sizeof(uint32)));
++		P->HasNormals = bHasNormals ? (Proxy->bNormalsFaceCamera ? 2u : 1u) : 0u;
++		P->LocalCenter = Proxy->LocalBounds.IsValid ? Proxy->LocalBounds.GetCenter() : FVector3f::ZeroVector;
++		P->ShadowInset = FMath::Max(Proxy->ShadowInset, 0.0f);
 +		const bool bClusterBoxes = Proxy->BufferFormat != 0 && Proxy->ClusterBoxBuffer.IsValid();
 +		FRDGBufferRef ClusterBoxes = bClusterBoxes ? GraphBuilder.RegisterExternalBuffer(Proxy->ClusterBoxBuffer)
 +			: GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateBufferDesc(16, 1), TEXT("VGSSplat.ClusterBoxes.Dummy"));
@@ -2537,7 +2859,7 @@
 +			Records.Append(Record, 14);
 +		}
 +		FVGSSplatRenderProxy Proxy;
-+		Proxy.NumSplats = 21; Proxy.GpuDataStride = 56; Proxy.bCastShadow = true;
++		Proxy.NumSplats = 21; Proxy.GpuDataStride = 56; Proxy.bCastShadow = true; Proxy.ShadowInset = 0;
 +		FRDGBufferRef Buffer = GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateByteAddressDesc(Records.Num() * sizeof(float)), TEXT("VGS.Test.Splats"));
 +		GraphBuilder.QueueBufferUpload(Buffer, Records.GetData(), Records.Num() * sizeof(float));
 +		Proxy.GpuBuffer = GraphBuilder.ConvertToExternalBuffer(Buffer);
@@ -2556,15 +2878,32 @@
 +		for (int32 Layer : {0, 31, 63}) Values.Add(Pixels[((Layer / 8) * 8 + 4) * Pitch + (Layer % 8) * 8 + 4].GetFloat());
 +		Values.Add(Pixels[68 * Pitch + 4].GetFloat());
 +		Readback.Unlock();
++
++		// Insetting the same faint front surface must move its nearest light depth inward.
++		// This used to have no effect in deep shadows, although native casters applied it.
++		FRDGBuilder InsetGraph(RHICmdList);
++		Proxy.ShadowInset = 0.25f;
++		VGSSplat::RenderDeepShadow(InsetGraph, Frame, Proxies);
++		FRDGTextureRef InsetTexture = InsetGraph.RegisterExternalTexture(CreateRenderTarget(Frame.Atlas->GetRenderTargetTexture(), TEXT("VGS.Test.InsetAtlas")));
++		InsetGraph.UseInternalAccessMode(InsetTexture);
++		AddEnqueueCopyPass(InsetGraph, &Readback, InsetTexture);
++		InsetGraph.Execute();
++		RHICmdList.SubmitAndBlockUntilGPUIdle();
++		RHICmdList.ImmediateFlush(EImmediateFlushType::FlushRHIThread);
++		if (!Readback.IsReady()) return;
++		Pixels = static_cast<const FFloat16*>(Readback.Lock(Pitch));
++		Values.Add(Pixels[68 * Pitch + 4].GetFloat());
++		Readback.Unlock();
 +	});
 +	FlushRenderingCommands();
-+	if (!TestEqual(TEXT("GPU samples available"), Values.Num(), 4)) return false;
++	if (!TestEqual(TEXT("GPU samples available"), Values.Num(), 5)) return false;
 +	const double Falloff = FMath::Exp(-0.5 * (0.125 * 0.125 * 2) / (0.2 * 0.2 + 0.015625));
 +	const float Front = float(FMath::Pow(1.0 - 0.05 * Falloff, 20));
 +	TestTrue(TEXT("Nothing before the first caster"), FMath::IsNearlyEqual(Values[0], 1.0f, 0.001f));
 +	TestTrue(TEXT("Faint front layers shadow a receiver before the strong back layer"), FMath::IsNearlyEqual(Values[1], Front, 0.002f));
 +	TestTrue(TEXT("Back layer only affects receivers behind it"), FMath::IsNearlyEqual(Values[2], Front * float(1.0 - 0.2 * Falloff), 0.002f));
 +	TestTrue(TEXT("Nearest depth preserves the front surface"), FMath::IsNearlyEqual(Values[3], 0.125f, 0.001f));
++	TestTrue(TEXT("Shadow inset moves the own map's caster inward in world units"), FMath::IsNearlyEqual(Values[4], 0.25f, 0.001f));
 +	AddInfo(FString::Printf(TEXT("Depth transmittance before/middle/after: %.6f %.6f %.6f (middle reference %.6f)"), Values[0], Values[1], Values[2], Front));
 +	return true;
 +}
@@ -2831,7 +3170,7 @@
  		RENDER_TARGET_BINDING_SLOTS()
  	END_SHADER_PARAMETER_STRUCT()
  };
-@@ -1062,18 +1153,27 @@
+@@ -1062,17 +1153,26 @@
  
  	class FGatherShadedSplats : SHADER_PERMUTATION_BOOL("GAUSSIAN_SPLAT_GATHER_SHADED_SPLATS");
  	class FVertexAttributeFetch : SHADER_PERMUTATION_BOOL("GAUSSIAN_SPLAT_VERTEX_ATTRIBUTE_FETCH");
@@ -2850,16 +3189,15 @@
  	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
  	{
  		const FPermutationDomain PermutationVector(Parameters.PermutationId);
- 
++
 +		// VGS CHANGE: a lit proxy reads its normals by record, so its records stay in place.
 +		if (PermutationVector.Get<FLit>() && (PermutationVector.Get<FGatherShadedSplats>() || PermutationVector.Get<FVertexAttributeFetch>()))
 +		{
 +			return false;
 +		}
-+
+ 
  		if (PermutationVector.Get<FVertexAttributeFetch>() && !PermutationVector.Get<FGatherShadedSplats>())
  		{
- 			return false;
 @@ -1099,7 +1199,8 @@
  	class FUseBlueNoise : SHADER_PERMUTATION_BOOL("USE_BLUE_NOISE");
  	class FWriteExpectedDepth : SHADER_PERMUTATION_BOOL("WRITE_EXPECTED_DEPTH");
@@ -2870,22 +3208,23 @@
  
  	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
  		SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, View)
-@@ -1133,6 +1234,11 @@
- 		{
- 			return false;
+@@ -1130,6 +1231,11 @@
  		}
-+		// VGS CHANGE: a lit proxy accumulates its normals beside the expected depth, at full resolution.
-+		if (PermutationVector.Get<FLit>() && (!PermutationVector.Get<FWriteExpectedDepth>() || PermutationVector.Get<FSuperSample>()))
+ 		if (PermutationVector.Get<FWriteExpectedDepth>() &&
+ 			(PermutationVector.Get<FWriteStochasticDepth>() || PermutationVector.Get<FWriteVelocity>() || PermutationVector.Get<FUseBlueNoise>()))
 +		{
 +			return false;
 +		}
- 		return true;
- 	}
++		// VGS CHANGE: a lit proxy accumulates its normals beside the expected depth, at full resolution.
++		if (PermutationVector.Get<FLit>() && (!PermutationVector.Get<FWriteExpectedDepth>() || PermutationVector.Get<FSuperSample>()))
+ 		{
+ 			return false;
+ 		}
+@@ -1184,6 +1290,163 @@
  };
-@@ -1185,6 +1291,126 @@
  
  IMPLEMENT_GLOBAL_SHADER(FVGSSplatExpectedDepthPS, "/Plugin/VGS/Private/SplatRenderer/VGSSplatHardwareRasterize.usf", "MainPS_ExpectedDepth", SF_Pixel);
- 
++
 +// VGS CHANGE: writes a lit proxy into the GBuffer (VGSSplatGBuffer.usf).
 +static TAutoConsoleVariable<int32> CVarVGSSplatLitDither(
 +	TEXT("r.VGSSplat.Lit.Dither"),
@@ -2898,6 +3237,12 @@
 +	TEXT("r.VGSSplat.Lit.MinCoverage"),
 +	0.02f,
 +	TEXT("Lit captures: pixels the splats cover less than this are never written."),
++	ECVF_RenderThreadSafe);
++
++static TAutoConsoleVariable<int32> CVarVGSSplatLitEdgeVelocity(
++	TEXT("r.VGSSplat.Lit.EdgeVelocity"),
++	1,
++	TEXT("Lit captures: 1 (default) writes the capture's motion also where it covers a pixel too little to be written (edges, hair), so that motion blur does not pull what is behind into it; 0 only where it is written."),
 +	ECVF_RenderThreadSafe);
 +
 +static TAutoConsoleVariable<float> CVarVGSSplatLitNormalSmoothing(
@@ -3006,10 +3351,40 @@
 +
 +IMPLEMENT_GLOBAL_SHADER(FVGSSplatGBufferPS, "/Plugin/VGS/Private/SplatRenderer/VGSSplatGBuffer.usf", "MainPS", SF_Pixel);
 +
++// VGS CHANGE: the capture's motion where it covers a pixel too little to be written (EdgeVelocityPS).
++class FVGSSplatEdgeVelocityPS : public FGlobalShader
++{
++	DECLARE_GLOBAL_SHADER(FVGSSplatEdgeVelocityPS);
++	SHADER_USE_PARAMETER_STRUCT(FVGSSplatEdgeVelocityPS, FGlobalShader);
++
++	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
++		SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, View)
++		SHADER_PARAMETER_RDG_TEXTURE(Texture2D<float4>, SplatColorTexture)
++		SHADER_PARAMETER_RDG_TEXTURE(Texture2D<float4>, DepthMomentsTexture)
++		SHADER_PARAMETER_RDG_TEXTURE(Texture2D<float4>, NormalZTexture)
++		SHADER_PARAMETER(float, ExpectedDepthScale)
++		SHADER_PARAMETER(float, MinCoverage)
++		SHADER_PARAMETER(uint32, Dither)
++		SHADER_PARAMETER(uint32, Deforming)
++		RENDER_TARGET_BINDING_SLOTS()
++	END_SHADER_PARAMETER_STRUCT()
++
++	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
++	{
++		return IsFeatureLevelSupported(Parameters.Platform, ERHIFeatureLevel::SM5);
++	}
++	static void ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment)
++	{
++		FGlobalShader::ModifyCompilationEnvironment(Parameters, OutEnvironment);
++		OutEnvironment.SetDefine(TEXT("SUBSTRATE_INLINE_SHADING"), 1); // the same file as FVGSSplatGBufferPS
++	}
++};
++
++IMPLEMENT_GLOBAL_SHADER(FVGSSplatEdgeVelocityPS, "/Plugin/VGS/Private/SplatRenderer/VGSSplatGBuffer.usf", "EdgeVelocityPS", SF_Pixel);
+ 
  class FVGSSplatResolveVelocityPS : public FGlobalShader
  {
- 	DECLARE_GLOBAL_SHADER(FVGSSplatResolveVelocityPS);
-@@ -1418,13 +1644,20 @@
+@@ -1418,13 +1681,20 @@
  	const FScreenPassRenderTarget& Output,
  	VGSSplat::FRenderStats& RenderStats,
  	const VGSSplat::FStatsSubmission& StatsSubmission,
@@ -3031,7 +3406,7 @@
  
  	const EVGSSplatDepthMode DepthMode = GetDepthMode(View.GetShaderPlatform());
  	const uint32 SortElementCount = NumSplats;
-@@ -1501,16 +1734,22 @@
+@@ -1501,16 +1771,22 @@
  				};
  				RHICmdList.Transition(MakeArrayView(SortBufferToUAV));
  
@@ -3055,7 +3430,7 @@
  	if (bGatherShadedSplats)
  	{
  		RDG_EVENT_SCOPE(GraphBuilder, "Gather");
-@@ -1548,13 +1787,14 @@
+@@ -1548,13 +1824,14 @@
  		ShadedVGSSplatBuffer = GatheredShadedVGSSplatBuffer;
  	}
  
@@ -3075,7 +3450,7 @@
  
  	FRDGTextureRef DepthMomentsTexture = nullptr;
  	if (bExpectedDepth)
-@@ -1566,13 +1806,24 @@
+@@ -1566,13 +1843,24 @@
  			TexCreate_ShaderResource | TexCreate_RenderTargetable);
  		DepthMomentsTexture = GraphBuilder.CreateTexture(MomentsDesc, TEXT("VGSSplat.DepthMoments"));
  	}
@@ -3101,7 +3476,7 @@
  		TShaderMapRef<FHardwareRasterizeVGSSplatVS> VertexShader(GetGlobalShaderMap(View.GetShaderPlatform()), VSPermutationVector);
  
  		FHardwareRasterizeVGSSplatPS::FPermutationDomain PermutationVector;
-@@ -1581,6 +1832,7 @@
+@@ -1581,6 +1869,7 @@
  		PermutationVector.Set<FHardwareRasterizeVGSSplatPS::FUseBlueNoise>(bStochasticDepth && IsBlueNoiseEnabled());
  		PermutationVector.Set<FHardwareRasterizeVGSSplatPS::FWriteExpectedDepth>(bExpectedDepth);
  		PermutationVector.Set<FHardwareRasterizeVGSSplatPS::FSuperSample>(DownsampleFactor > 1);
@@ -3109,7 +3484,7 @@
  		TShaderMapRef<FHardwareRasterizeVGSSplatPS> PixelShader(GetGlobalShaderMap(View.GetShaderPlatform()), PermutationVector);
  
  		FHardwareRasterizeVGSSplatPassParameters* PassParameters = GraphBuilder.AllocParameters<FHardwareRasterizeVGSSplatPassParameters>();
-@@ -1593,6 +1845,8 @@
+@@ -1593,6 +1882,8 @@
  				? nullptr
  				: GraphBuilder.CreateSRV(GPUSortValuesBuffer[SortedBufferIndex], PF_R32_UINT);
  			PassParameters->GatheredSplatVertexBuffer = bVertexAttributeFetch ? ShadedVGSSplatBuffer : nullptr;
@@ -3118,7 +3493,7 @@
  			PassParameters->PS.View = ViewUniformBuffer;
  			PassParameters->PS.BlueNoise = CreateUniformBufferImmediate(GetBlueNoiseGlobalParameters(), EUniformBufferUsage::UniformBuffer_SingleDraw);
  			PassParameters->PS.OpacityThreshold = GetHardwareRasterizationOpacityThreshold();
-@@ -1613,6 +1867,10 @@
+@@ -1613,6 +1904,10 @@
  			{
  				PassParameters->RenderTargets[1] = FRenderTargetBinding(DepthMomentsTexture, ERenderTargetLoadAction::EClear);
  			}
@@ -3129,7 +3504,7 @@
  			const FExclusiveDepthStencil::Type DepthStencilAccess = bHardwareDepth
  				? FExclusiveDepthStencil::DepthWrite_StencilNop
  				: FExclusiveDepthStencil::DepthRead_StencilNop;
-@@ -1626,7 +1884,7 @@
+@@ -1626,7 +1921,7 @@
  			RDG_EVENT_NAME("VGSSplat.HardwareRasterize"),
  			PassParameters,
  			ERDGPassFlags::Raster,
@@ -3138,10 +3513,12 @@
  			{
  				FGraphicsPipelineStateInitializer GraphicsPSOInit;
  				RHICmdList.ApplyCachedRenderTargets(GraphicsPSOInit);
-@@ -1640,6 +1898,15 @@
+@@ -1638,6 +1933,15 @@
+ 					GraphicsPSOInit.BlendState = TStaticBlendState<
+ 						CW_RGBA, BO_Add, BF_One, BF_InverseSourceAlpha, BO_Add, BF_Zero, BF_InverseSourceAlpha,
  						CW_RED,  BO_Max, BF_One, BF_One, BO_Max, BF_One, BF_One
- 					>::GetRHI();
- 				}
++					>::GetRHI();
++				}
 +				else if (bLit)
 +				{
 +					// VGS CHANGE: the UNDER operator below on three targets, the normals' z in the third.
@@ -3149,12 +3526,10 @@
 +						CW_RGBA, BO_Add, BF_DestAlpha, BF_One, BO_Add, BF_Zero, BF_InverseSourceAlpha,
 +						CW_RGBA, BO_Add, BF_DestAlpha, BF_One, BO_Add, BF_Zero, BF_InverseSourceAlpha,
 +						CW_RGBA, BO_Add, BF_DestAlpha, BF_One, BO_Add, BF_Zero, BF_InverseSourceAlpha
-+					>::GetRHI();
-+				}
+ 					>::GetRHI();
+ 				}
  				else if (bExpectedDepth)
- 				{
- 					// UNDER operator:
-@@ -1696,7 +1963,14 @@
+@@ -1696,7 +2000,14 @@
  		);
  	}
  
@@ -3170,7 +3545,7 @@
  	{
  		RDG_EVENT_SCOPE(GraphBuilder, "DepthResolve");
  		FVGSSplatExpectedDepthPS::FParameters* PassParameters = GraphBuilder.AllocParameters<FVGSSplatExpectedDepthPS::FParameters>();
-@@ -2078,6 +2352,7 @@
+@@ -2078,6 +2389,7 @@
  	bool bLastProxy;
  	FMatrix44f TileWorldToClip;
  	FMatrix44f TileViewToClip;
@@ -3178,7 +3553,7 @@
  };
  
  static FScreenPassRenderTarget CreateSplatScratchTarget(FRDGBuilder& GraphBuilder, const FScreenPassRenderTarget& Output, int32 DownsampleFactor, bool bHWRaster)
-@@ -2110,7 +2385,8 @@
+@@ -2110,7 +2422,8 @@
  	const FScreenPassRenderTarget& ScratchRT,
  	bool bBilinear,
  	FRHITexture* InverseToneCurveLUTRHI,
@@ -3188,7 +3563,7 @@
  {
  	const bool bApplyInverseTC = InverseToneCurveLUTRHI != nullptr;
  	check(!bApplyInverseTC || RenderProxy != nullptr);
-@@ -2132,6 +2408,14 @@
+@@ -2132,6 +2445,14 @@
  		Params->Strength                   = RenderProxy->InverseToneCurveStrength;
  		Params->InverseToneCurveLUTEdge    = static_cast<float>(InverseToneCurveLUTRHI->GetSizeX());
  	}
@@ -3203,7 +3578,7 @@
  
  	FVGSSplatInverseToneCurvePostBlendPS::FPermutationDomain PermutationVector;
  	PermutationVector.Set<FVGSSplatInverseToneCurvePostBlendPS::FApplyInverseToneCurve>(bApplyInverseTC);
-@@ -2158,6 +2442,7 @@
+@@ -2158,6 +2479,7 @@
  	const FScreenPassRenderTarget& Output,
  	FRDGTextureRef SceneDepthTexture,
  	FRDGTextureRef SceneVelocityTexture,
@@ -3211,7 +3586,7 @@
  	const FTileRenderState* TileState = nullptr)
  {
  	if (RenderProxy.NumSplats == 0)
-@@ -2170,11 +2455,18 @@
+@@ -2170,11 +2492,18 @@
  	}
  
  	const bool bHWRaster = VGSSplat::IsHardwareRasterization(View.GetShaderPlatform());
@@ -3233,7 +3608,7 @@
  
  	FScreenPassRenderTarget ProxyScratchRT;
  	if (bUsesScratch)
-@@ -2190,10 +2482,21 @@
+@@ -2190,10 +2519,21 @@
  	FRDGBufferRef VGSSplatBuffer = GraphBuilder.RegisterExternalBuffer(RenderProxy.GpuBuffer);
  	uint32 NumSplats = RenderProxy.NumSplats;
  
@@ -3257,7 +3632,7 @@
  	const bool bClusterFrustumCull = bGpuDrivenPipeline && (!bDebug || IsClusterCullingEnabled());
  	const bool bShadeFrustumCull = !bDebug || IsFrustumCullingEnabledForShading();
  	if (!bGpuDrivenPipeline)
-@@ -2232,6 +2535,8 @@
+@@ -2232,6 +2572,8 @@
  	FRDGBufferRef ClusterIndexBuffer = RenderBuffers.ClusterIndices;
  	FRDGBufferRef ClusterBuffer = GraphBuilder.RegisterExternalBuffer(RenderProxy.ClusterBuffer);
  
@@ -3266,7 +3641,7 @@
  	if (bTiledRendering || !RasterTarget.ViewRect.IsEmpty())
  	{
  		RDG_EVENT_SCOPE(GraphBuilder, "Tile");
-@@ -2394,6 +2699,29 @@
+@@ -2394,6 +2736,29 @@
  				PassParameters->SortKeyBits        = GetSortKeyBits(View.GetShaderPlatform());
  			}
  
@@ -3296,7 +3671,7 @@
  			FComputeShaderUtils::AddPass(GraphBuilder, RDG_EVENT_NAME("VGSSplat.Shade(Clusters)"), ERDGPassFlags::Compute, ComputeShader, PassParameters, ShadeIndirectArgs, 0);
  		}
  
-@@ -2405,9 +2733,10 @@
+@@ -2405,9 +2770,10 @@
  				: VGSSplat::FStatsSubmission{ 1u, Context.SourceClusterCount, Context.SourceSplatCount };
  			const ERenderTargetLoadAction ColorLoadAction = bUsesScratch ? ERenderTargetLoadAction::EClear : ERenderTargetLoadAction::ELoad;
  			RasterizeHardware(GraphBuilder, View, ViewUniformBuffer, DownsampleFactor, SceneDepthTexture, SceneVelocityTexture,
@@ -3309,7 +3684,7 @@
  			if (!bTiledRendering && bStochasticDepth)
  			{
  				ResolveStochasticDepth(GraphBuilder, View, RenderBuffers.StochasticDepth, SceneDepthTexture, SceneVelocityTexture, RasterTarget.ViewRect);
-@@ -2418,13 +2747,136 @@
+@@ -2418,13 +2784,163 @@
  			// TODO: Missing indirect dispatch and depth + velocity support
  			RasterizeTiledCompute(GraphBuilder, View, ViewUniformBuffer, Context.SplatCapacity, RenderBuffers.ShadedSplats, RasterTarget);
  		}
@@ -3399,6 +3774,33 @@
 +			nullptr,
 +			nullptr,
 +			TStaticDepthStencilState<true, CF_GreaterEqual>::GetRHI());
++
++		// VGS CHANGE: and its motion over the rest of its footprint, for motion blur (EdgeVelocityPS).
++		if (LitTargets->SceneVelocity && CVarVGSSplatLitEdgeVelocity.GetValueOnRenderThread() != 0)
++		{
++			FVGSSplatEdgeVelocityPS::FParameters* EdgeParams = GraphBuilder.AllocParameters<FVGSSplatEdgeVelocityPS::FParameters>();
++			EdgeParams->View = View.ViewUniformBuffer;
++			EdgeParams->SplatColorTexture = Params->SplatColorTexture;
++			EdgeParams->DepthMomentsTexture = Params->DepthMomentsTexture;
++			EdgeParams->NormalZTexture = Params->NormalZTexture;
++			EdgeParams->ExpectedDepthScale = Params->ExpectedDepthScale;
++			EdgeParams->MinCoverage = Params->MinCoverage;
++			EdgeParams->Dither = Params->Dither;
++			EdgeParams->Deforming = Params->Deforming;
++			EdgeParams->RenderTargets[0] = FRenderTargetBinding(LitTargets->SceneVelocity, ERenderTargetLoadAction::ELoad);
++			EdgeParams->RenderTargets.DepthStencil = FDepthStencilBinding(LitTargets->SceneDepth, ERenderTargetLoadAction::ELoad, ERenderTargetLoadAction::ELoad, FExclusiveDepthStencil::DepthRead_StencilNop);
++			TShaderMapRef<FVGSSplatEdgeVelocityPS> EdgeShader(GetGlobalShaderMap(View.GetShaderPlatform()));
++			FPixelShaderUtils::AddFullscreenPass(
++				GraphBuilder,
++				GetGlobalShaderMap(View.GetShaderPlatform()),
++				RDG_EVENT_NAME("VGSSplat.EdgeVelocity"),
++				EdgeShader,
++				EdgeParams,
++				Output.ViewRect,
++				nullptr,
++				nullptr,
++				TStaticDepthStencilState<false, CF_GreaterEqual>::GetRHI());
++		}
 +		return;
  	}
  
@@ -3447,7 +3849,7 @@
  	}
  }
  
-@@ -2493,13 +2945,17 @@
+@@ -2493,13 +3009,17 @@
  		}
  	}
  
@@ -3467,7 +3869,7 @@
  
  	TArray<const FVGSSplatRenderItem*> TileRenderItems;
  	uint32 LargestClusterCount = 0;
-@@ -2518,22 +2974,18 @@
+@@ -2518,22 +3038,18 @@
  			{
  				continue;
  			}
@@ -3494,7 +3896,7 @@
  	{
  		static bool bWarnedUnsupportedTiles = false;
  		if (!bWarnedUnsupportedTiles)
-@@ -2570,14 +3022,17 @@
+@@ -2570,14 +3086,17 @@
  			uint32(FMath::Min<uint64>(SubmittedSplatCount, MAX_uint32)) };
  
  		// Downsampled tiles share one low-res scratch target, composited once after the last tile.
@@ -3517,7 +3919,7 @@
  
  		const TArray<VGSSplat::FRenderTile> Tiles = VGSSplat::BuildRenderTiles(RasterTarget.ViewRect, CVarVGSSplatTileSubdivisionLevel.GetValueOnRenderThread(), GetSortKeyMask(View.GetShaderPlatform()));
  		const VGSSplat::FRenderBuffers RenderBuffers = CreateRenderBuffers(GraphBuilder, View, Context, true, RasterTarget.Texture->Desc.Extent);
-@@ -2601,9 +3056,10 @@
+@@ -2601,9 +3120,10 @@
  					ProxyIndex == 0,
  					ProxyIndex + 1 == TileRenderItems.Num(),
  					TileWorldToClip,
@@ -3530,7 +3932,7 @@
  			}
  		}
  
-@@ -2613,10 +3069,8 @@
+@@ -2613,10 +3133,8 @@
  			ResolveStochasticDepth(GraphBuilder, View, RenderBuffers.StochasticDepth, DepthTexture, VelocityTexture, RasterTarget.ViewRect);
  		}
  
@@ -3543,7 +3945,7 @@
  	}
  	else
  	{
-@@ -2659,3 +3113,59 @@
+@@ -2659,3 +3177,59 @@
  			TStaticDepthStencilState<true, CF_GreaterEqual>::GetRHI());
  	}
  }
@@ -4282,7 +4684,7 @@
  
  #include "SceneView.h"
  #include "SceneInterface.h"
-@@ -14,134 +18,126 @@
+@@ -14,27 +18,82 @@
  
  #include "ScreenPass.h"
  #include "PostProcess/PostProcessMaterialInputs.h"
@@ -4324,20 +4726,12 @@
  	{
 -		return IsValid(Component->Asset) ? Component->GetUniqueID() : INVALID_ID;
 +		return CVarVGSSplatEnable.GetValueOnAnyThread() != 0;
- 	}
--}
- 
--FVGSSplatViewExtension::FVGSSplatViewExtension(const FAutoRegister& AutoRegister, UWorld* InWorld)
--	: FWorldSceneViewExtension(AutoRegister, InWorld)
--{
--}
++	}
++
 +	// VGS CHANGE: each scene's extension, for the other plugin's renderer (SplatRendererShare.h).
 +	// Render thread only; filled as view families are drawn.
 +	static TMap<const FSceneInterface*, TWeakPtr<FVGSSplatViewExtension>> ExtensionsByScene;
- 
--FVGSSplatViewExtension::~FVGSSplatViewExtension()
--{
--	RenderProxy_RenderThread.Reset();
++
 +	class FRendererShare final : public ISplatRendererShare
 +	{
 +	public:
@@ -4362,20 +4756,42 @@
 +		static FRendererShare Share;
 +		return Share;
 +	}
- }
- 
--FMatrix44f VGSSplat::GetComponentLocalToWorld(const UGaussianSplatComponent& Component)
++}
++
 +TSharedPtr<FVGSSplatViewExtension> FVGSSplatViewExtension::FindForScene_RenderThread(const FSceneInterface* Scene)
- {
--	return FMatrix44f(Component.GetComponentTransform().ToMatrixWithScale());
++{
 +	check(IsInRenderingThread());
 +	const TWeakPtr<FVGSSplatViewExtension>* Found = Scene ? VGSSplat::ExtensionsByScene.Find(Scene) : nullptr;
 +	return Found ? Found->Pin() : nullptr;
++}
++
++void FVGSSplatViewExtension::CollectForLeader(FRDGBuilder& GraphBuilder, const FSceneView& View, TArray<TPair<const void*, FRHITexture*>>& OutItems)
++{
++	TArray<FVGSSplatRenderItem> Items;
++	GatherItems(GraphBuilder, View, false, Items);
++	for (const FVGSSplatRenderItem& Item : Items)
++	{
++		OutItems.Emplace(Item.Proxy, Item.InverseToneCurveLUTRHI);
+ 	}
  }
  
--FVGSSplatRenderProxy* CreateRenderProxy(const UGaussianSplatComponent* Component)
-+void FVGSSplatViewExtension::CollectForLeader(FRDGBuilder& GraphBuilder, const FSceneView& View, TArray<TPair<const void*, FRHITexture*>>& OutItems)
+@@ -45,103 +104,40 @@
+ 
+ FVGSSplatViewExtension::~FVGSSplatViewExtension()
  {
+-	RenderProxy_RenderThread.Reset();
++ if (PostOpaqueHandle.IsValid() && FModuleManager::Get().IsModuleLoaded("Renderer"))
++  GetRendererModule().RemovePostOpaqueRenderDelegate(PostOpaqueHandle);
+ }
+ 
+-FMatrix44f VGSSplat::GetComponentLocalToWorld(const UGaussianSplatComponent& Component)
++void FVGSSplatViewExtension::BlendAfterOpaque(FPostOpaqueRenderParameters& Parameters)
+ {
+-	return FMatrix44f(Component.GetComponentTransform().ToMatrixWithScale());
+-}
+-
+-FVGSSplatRenderProxy* CreateRenderProxy(const UGaussianSplatComponent* Component)
+-{
 -	FVGSSplatRenderProxy* Proxy = new FVGSSplatRenderProxy();
 -
 -	Proxy->SplatID = Component->GetUniqueID();
@@ -4390,41 +4806,25 @@
 -	const FGaussianSplatFormatQuantized* QuantizedFormat = RuntimeData.GetPtr<FGaussianSplatFormatQuantized>();
 -	Proxy->BufferFormat = QuantizedFormat != nullptr ? 1u : 0u;
 -	if (QuantizedFormat)
-+	TArray<FVGSSplatRenderItem> Items;
-+	GatherItems(GraphBuilder, View, false, Items);
-+	for (const FVGSSplatRenderItem& Item : Items)
- 	{
+-	{
 -		Proxy->ScaleScale    = QuantizedFormat->ScaleScaleBias[0];
 -		Proxy->ScaleBias     = QuantizedFormat->ScaleScaleBias[1];
 -		Proxy->ColorScale    = QuantizedFormat->ColorScaleBias[0];
 -		Proxy->ColorBias     = QuantizedFormat->ColorScaleBias[1];
 -		Proxy->SHScale       = QuantizedFormat->SHScaleBias[0];
 -		Proxy->SHBias        = QuantizedFormat->SHScaleBias[1];
-+		OutItems.Emplace(Item.Proxy, Item.InverseToneCurveLUTRHI);
- 	}
-+}
- 
+-	}
+-
 -	Proxy->LocalToWorld = VGSSplat::GetComponentLocalToWorld(*Component);
 -	Proxy->WorldToLocal = Proxy->LocalToWorld.Inverse();
 -
 -	Proxy->PointScaleFactor = Component->PointScaleFactor;
 -	Proxy->OpacityScale     = Component->OpacityScale;
-+FVGSSplatViewExtension::FVGSSplatViewExtension(const FAutoRegister& AutoRegister, UWorld* InWorld)
-+	: FWorldSceneViewExtension(AutoRegister, InWorld)
-+{
-+}
- 
+-
 -	Proxy->InverseToneCurveStrength = Component->bInvertToneCurve ? Component->InverseToneCurveStrength : 0.0f;
 -	Proxy->bInvertExpandGamutLUT = Component->bInvertExpandGamut;
-+FVGSSplatViewExtension::~FVGSSplatViewExtension()
-+{
-+ if (PostOpaqueHandle.IsValid() && FModuleManager::Get().IsModuleLoaded("Renderer"))
-+  GetRendererModule().RemovePostOpaqueRenderDelegate(PostOpaqueHandle);
-+}
- 
+-
 -	return Proxy;
-+void FVGSSplatViewExtension::BlendAfterOpaque(FPostOpaqueRenderParameters& Parameters)
-+{
 + if (!Parameters.View || !Parameters.GraphBuilder || !Parameters.ColorTexture || !Parameters.DepthTexture) return;
 + FMixFrame Frame;
 + if (MixFrames.RemoveAndCopyValue(Parameters.View, Frame))
@@ -4609,10 +5009,11 @@
  		{
  			const VGSSplat::EInverseToneCurveLUTVariant Variant = static_cast<VGSSplat::EInverseToneCurveLUTVariant>(RenderProxy->bInvertExpandGamutLUT);
  			FRHITexture*& CachedLUTRHI = LUTRHI.FindOrAdd(Variant);
-@@ -286,6 +338,36 @@
+@@ -285,6 +337,36 @@
+ 		}
  
  		RenderItems.Add({ RenderProxy, ProxyLUTRHI });
- 	}
++	}
 +}
 +
 +void FVGSSplatViewExtension::Render(FRDGBuilder& GraphBuilder, const FSceneView& View, const FScreenPassRenderTarget& Output, FRDGTexture* SceneDepthTexture, FRDGTexture* SceneVelocityTexture, const VGSSplat::FLitTargets* LitTargets)
@@ -4642,22 +5043,15 @@
 +	else
 +	{
 +		GatherItems(GraphBuilder, View, true, RenderItems);
-+	}
+ 	}
  
  	// Sort by bounding box centroid
- 	const FVector ViewOrigin = View.ViewMatrices.GetViewOrigin();
 @@ -311,94 +393,75 @@
  	});
  
  	VGSSplat::FRenderStats& RenderStats = Module.GetRenderStats_RenderThread();
--	VGSSplat::Render(GraphBuilder, View, RenderItems, RenderStats, Output, SceneDepthTexture, SceneVelocityTexture);
--}
--
--void FVGSSplatViewExtension::RegisterComponent(const UGaussianSplatComponent* Component)
--{
--	if (!Component->HasValidSplatData() || RegisteredComponents.Contains(Component))
 +	if (LitTargets != nullptr)
- 	{
++	{
 +		if (RenderItems.IsEmpty()) return;
 +  VGSSplat::FLitTargets Targets = *LitTargets;
 +  if (!Targets.CaptureReceiverMask)
@@ -4679,8 +5073,20 @@
 +   // The existing receiver mask stores the winning device depth. Reuse it without a depth copy.
 +   MixFrames.Add(&View, {Targets.MixReference, Targets.CaptureReceiverMask, LitTargets->CaptureReceiverMask != nullptr});
 +  }
- 		return;
- 	}
++		return;
++	}
+ 	VGSSplat::Render(GraphBuilder, View, RenderItems, RenderStats, Output, SceneDepthTexture, SceneVelocityTexture);
+ }
+ 
+-void FVGSSplatViewExtension::RegisterComponent(const UGaussianSplatComponent* Component)
++// VGS CHANGE: no RegisterComponent / UnregisterComponent (Epic's components are Epic's to draw).
++
++void FVGSSplatViewExtension::AddExternalProxySource(FOnCollectVGSSplatProxies::FDelegate&& InSource, FOnPrepareVGSSplatSources::FDelegate&& InPrepare)
+ {
+-	if (!Component->HasValidSplatData() || RegisteredComponents.Contains(Component))
+-	{
+-		return;
+-	}
 -	RegisteredComponents.Add(Component);
 -
 -	// Create render proxy on render thread
@@ -4699,7 +5105,11 @@
 -				Resource,
 -				NumSplatsCVar
 -			](FRHICommandList& RHICmdList) mutable
--			{
++	ENQUEUE_RENDER_COMMAND(FAddVGSSplatExternalProxySource)(
++		[WeakThis = AsWeak(), Source = MoveTemp(InSource), Prepare = MoveTemp(InPrepare)](FRHICommandList&) mutable
++		{
++			if (TSharedPtr<FVGSSplatViewExtension> This = StaticCastWeakPtr<FVGSSplatViewExtension>(WeakThis).Pin())
+ 			{
 -				RenderProxy->NumSplats = uint32(Resource->GetNumSplats());
 -				RenderProxy->FinestLODLevel = Resource->GetFinestLODLevel();
 -				RenderProxy->LODSplatCounts = Resource->GetLODSplatCounts();
@@ -4707,11 +5117,14 @@
 -				RenderProxy->LocalBounds = Resource->GetBounds();
 -
 -				if (NumSplatsCVar > 0 && uint32(NumSplatsCVar) < RenderProxy->NumSplats)
--				{
++				This->ExternalProxySources_RenderThread.Add(MoveTemp(Source));
++				if (Prepare.IsBound()) // VGS CHANGE
+ 				{
 -					RenderProxy->NumSplats = FMath::Min(uint32(NumSplatsCVar), RenderProxy->GetNumSplats(RenderProxy->GetFinestLODLevel()));
 -					RenderProxy->LODSplatCounts.SetNum(RenderProxy->GetFinestLODLevel() + 1);
 -					RenderProxy->LODSplatCounts[RenderProxy->GetFinestLODLevel()] = RenderProxy->NumSplats;
--				}
++					This->PrepareSources_RenderThread.Add(MoveTemp(Prepare));
+ 				}
 -
 -				RenderProxy->GpuBuffer = Resource->GetSplatBuffer();
 -				RenderProxy->GpuDataStride = Resource->GetSplatStride();
@@ -4726,14 +5139,12 @@
 -			}
 -		);
 -	}
-+	VGSSplat::Render(GraphBuilder, View, RenderItems, RenderStats, Output, SceneDepthTexture, SceneVelocityTexture);
- }
- 
+-}
+-
 -void FVGSSplatViewExtension::UnregisterComponent(const UGaussianSplatComponent* Component)
 -{
 -	RegisteredComponents.Remove(Component);
-+// VGS CHANGE: no RegisterComponent / UnregisterComponent (Epic's components are Epic's to draw).
- 
+-
 -	// Remove render proxy on render thread
 -	const uint32 UniqueID = Component->GetUniqueID(); // bypass asset check
 -	ENQUEUE_RENDER_COMMAND(FRemoveVGSSplatRenderProxy)(
@@ -4741,21 +5152,11 @@
 -			WeakThis = AsWeak(),
 -			UniqueID
 -		](FRHICommandList& RHICmdList)
-+void FVGSSplatViewExtension::AddExternalProxySource(FOnCollectVGSSplatProxies::FDelegate&& InSource, FOnPrepareVGSSplatSources::FDelegate&& InPrepare)
-+{
-+	ENQUEUE_RENDER_COMMAND(FAddVGSSplatExternalProxySource)(
-+		[WeakThis = AsWeak(), Source = MoveTemp(InSource), Prepare = MoveTemp(InPrepare)](FRHICommandList&) mutable
- 		{
+-		{
 -			TSharedPtr<FVGSSplatViewExtension> This = StaticCastWeakPtr<FVGSSplatViewExtension>(WeakThis).Pin();
 -			if (This.IsValid())
-+			if (TSharedPtr<FVGSSplatViewExtension> This = StaticCastWeakPtr<FVGSSplatViewExtension>(WeakThis).Pin())
- 			{
+-			{
 -				This->RenderProxy_RenderThread.Remove(UniqueID); // auto-deletes via TUniquePtr
-+				This->ExternalProxySources_RenderThread.Add(MoveTemp(Source));
-+				if (Prepare.IsBound()) // VGS CHANGE
-+				{
-+					This->PrepareSources_RenderThread.Add(MoveTemp(Prepare));
-+				}
  			}
  		}
  	);
@@ -4820,7 +5221,7 @@
  			PublicDependencyModuleNames.AddRange(new[] { "Core" });
  
  			PrivateDependencyModuleNames.AddRange(
-@@ -22,11 +26,20 @@
+@@ -22,10 +26,19 @@
  					"RenderCore",
  					"RHI",
  					"Projects",
@@ -4833,13 +5234,12 @@
 +					"VGSShaders" // VGS CHANGE: maps /Plugin/VGS, where these shaders are
  				}
  			);
- 
++
 +			// VGS CHANGE: the shared shader headers, read by C++ too (as GaussianSplatShader adds
 +			// Epic's), and the plugin's name, for its Resources (the inverse tone curve LUTs).
 +			PublicIncludePaths.Add(System.IO.Path.Combine(PluginDirectory, "Shaders", "Shared"));
 +			PrivateDefinitions.Add("VGSSPLAT_PLUGIN_NAME=TEXT(\"" + System.IO.Path.GetFileNameWithoutExtension(System.IO.Directory.GetFiles(PluginDirectory, "*.uplugin")[0]) + "\")");
 +			RuntimeDependencies.Add("$(PluginDir)/Resources/InverseToneCurve/...");
-+
+ 
  			PrivateIncludePaths.Add(System.IO.Path.Combine(EngineDirectory, "Source/Runtime/Renderer/Private"));
  		}
- 	}

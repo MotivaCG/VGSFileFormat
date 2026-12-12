@@ -31,6 +31,7 @@ struct FPGSLook
 	float Specular;
 	float NormalSmoothing;
 	uint32 bCastShadow;
+	float ShadowInset;
 };
 
 /**

@@ -1,0 +1,9 @@
+// VGS: a newly visible record has no previous deformation, but retains actor motion.
+#pragma once
+
+float3 VGSPreviousSplatPosition(float3 Position, float3 PreviousPosition, float PreviousOpacity, float OpacityThreshold)
+{
+	// The default shading threshold is zero. Comparing with '< threshold' alone accepts
+	// inactive records (zero opacity and a dummy position at the origin) as motion history.
+	return PreviousOpacity > 0.0f && PreviousOpacity >= OpacityThreshold ? PreviousPosition : Position;
+}

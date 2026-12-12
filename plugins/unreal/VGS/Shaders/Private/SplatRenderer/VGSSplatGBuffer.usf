@@ -5,7 +5,9 @@
 // The splats have been drawn front to back into two targets (VGSSplatHardwareRasterize.usf,
 // VGS_LIT): the colour, premultiplied, with transmittance in alpha; and the depth moments -
 // linear depth and the view-space normal's x and y, each weighted by what reaches the camera,
-// and transmittance again. A pixel gets the weighted means: one colour, one normal, one depth.
+// and transmittance again. Normals that face away from the pixel's viewing ray do not count
+// in the normal sum; every target keeps the colour's transmittance, so this does not expose hidden
+// layers. A pixel gets the weighted means: one colour, one normal, one depth.
 // The GBuffer holds one opaque surface a pixel, so where the splats only partly cover it
 // (edges, hair) it is written or not at random, as much as they cover; temporal
 // anti-aliasing turns that back into a soft edge.
@@ -177,6 +179,51 @@ float3 VGSWorkingColorSpaceToSRGB(float3 Color)
 #endif
 }
 
+// Whether MainPS writes the surface at a pixel the splats cover this much (MinCoverage aside).
+bool VGSWritesSurface(float2 SvPositionXY, float Coverage)
+{
+	if (Dither != 0u)
+	{
+		return Coverage >= 0.999f || InterleavedGradientNoise(SvPositionXY, View.StateFrameIndexMod8) < Coverage;
+	}
+	return Coverage >= 0.5f;
+}
+
+// Camera motion at the capture's depth, plus the opacity-weighted object displacement
+// evaluated in the previous camera. The temporal jitter is removed once.
+ENCODED_VELOCITY_TYPE VGSCaptureVelocity(float4 SvPosition, float DeviceZ, int3 Pixel, float InvSurfaceCoverage)
+{
+	const float4 CurrentClip = float4(SvPositionToScreenPosition(SvPosition).xy, DeviceZ, 1.0f);
+	const float4 PreviousClip = mul(CurrentClip, View.ClipToPrevClipWithAA);
+	float3 Velocity = PreviousClip.w > 1e-6f ? Calculate3DVelocityBase(CurrentClip, PreviousClip, View.TemporalAAJitter.xy, View.TemporalAAJitter.zw) : 0;
+	Velocity.xy += NormalZTexture.Load(Pixel).gb * InvSurfaceCoverage;
+	return EncodeVelocityToTexture(Velocity, Deforming != 0u);
+}
+
+// The capture's motion where it covers a pixel too little for MainPS to write it (edges,
+// hair), over whatever is behind; only the velocity, at the capture's depth, where nothing
+// nearer is. Which pixels MainPS writes changes from frame to frame as the coverage there
+// hovers about its threshold, and temporal anti-aliasing turns that into a soft edge in the
+// colour; motion blur, which runs after it on this frame's depth and velocity, pulled what is
+// behind into the capture where the edge was not written (holes, smeared limbs). With the
+// motion over the whole of the capture's footprint the velocity it reads stays steady.
+void EdgeVelocityPS(
+	float4 SvPosition : SV_Position,
+	out ENCODED_VELOCITY_TYPE OutVelocity : SV_Target0,
+	out float OutDepth : SV_Depth)
+{
+	const int3 Pixel = int3((int2)SvPosition.xy, 0);
+	const float Coverage = 1.0f - SplatColorTexture.Load(Pixel).a;
+	if (Coverage < MinCoverage || VGSWritesSurface(SvPosition.xy, Coverage))
+	{
+		discard;
+	}
+	const float4 Moments = DepthMomentsTexture.Load(Pixel);
+	const float InvSurfaceCoverage = 1.0f / max(1.0f - Moments.a, 1e-4f);
+	OutDepth = ConvertToDeviceZ(Moments.r * InvSurfaceCoverage * ExpectedDepthScale);
+	OutVelocity = VGSCaptureVelocity(SvPosition, OutDepth, Pixel, InvSurfaceCoverage);
+}
+
 void MainPS(
 	float4 SvPosition : SV_Position,
 	out float4 OutSceneColor : SV_Target0,
@@ -206,26 +253,18 @@ void MainPS(
 {
 	const int3 Pixel = int3((int2)SvPosition.xy, 0);
 	const float4 Moments = DepthMomentsTexture.Load(Pixel);
-	const float Coverage = 1.0f - Moments.a;
-	if (Coverage < MinCoverage)
-	{
-		discard;
-	}
-	if (Dither != 0u)
-	{
-		if (Coverage < 0.999f && InterleavedGradientNoise(SvPosition.xy, View.StateFrameIndexMod8) >= Coverage)
-		{
-			discard;
-		}
-	}
-	else if (Coverage < 0.5f)
+	const float4 Splat = SplatColorTexture.Load(Pixel);
+	// All targets keep the same visibility weights. Only the normal's numerator is filtered
+	// by its surface confidence (VGSNormalVisibilityWeight); its length is normalized separately.
+	const float Coverage = 1.0f - Splat.a;
+	const float InvSurfaceCoverage = 1.0f / max(1.0f - Moments.a, 1e-4f);
+	if (Coverage < MinCoverage || !VGSWritesSurface(SvPosition.xy, Coverage))
 	{
 		discard;
 	}
 
 	// The weighted means.
 	const float InvCoverage = 1.0f / Coverage;
-	const float4 Splat = SplatColorTexture.Load(Pixel);
 	float3 Linear;
 	if (BlendInSRGB != 0u)
 	{
@@ -249,7 +288,7 @@ void MainPS(
 	// Match the visible front-to-back compositing weights. Selecting the nearest
 	// splat above an individual alpha threshold can select a hidden/back layer and
 	// creates discontinuous receiver depths (circular self-shadow acne).
-	const float Depth = Moments.r * InvCoverage * ExpectedDepthScale;
+	const float Depth = Moments.r * InvSurfaceCoverage * ExpectedDepthScale;
 	float3 ViewNormal = VGSPixelViewNormal(Pixel.xy, Moments);
 	if (NormalSmoothing > 0.0f)
 	{
@@ -259,13 +298,7 @@ void MainPS(
 
 	OutDepth = ConvertToDeviceZ(Depth);
 	OutCaptureMask = OutDepth; // zero outside captures; also the mixed reference depth
-	// Camera motion at the actual receiver depth, plus the opacity-weighted object
-	// displacement evaluated in the previous camera. The temporal jitter is removed once.
-	const float4 CurrentClip = float4(SvPositionToScreenPosition(SvPosition).xy, OutDepth, 1.0f);
-	const float4 PreviousClip = mul(CurrentClip, View.ClipToPrevClipWithAA);
-	float3 Velocity = PreviousClip.w > 1e-6f ? Calculate3DVelocityBase(CurrentClip, PreviousClip, View.TemporalAAJitter.xy, View.TemporalAAJitter.zw) : 0;
-	Velocity.xy += NormalZTexture.Load(Pixel).gb * InvCoverage;
-	OutVelocity = EncodeVelocityToTexture(Velocity, Deforming != 0u);
+	OutVelocity = VGSCaptureVelocity(SvPosition, OutDepth, Pixel, InvSurfaceCoverage);
 
 #if VGS_SUBSTRATE_MATERIAL
 	const float3 BaseColor = saturate(Linear);

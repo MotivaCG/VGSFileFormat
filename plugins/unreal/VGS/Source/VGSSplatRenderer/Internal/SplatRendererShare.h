@@ -24,7 +24,7 @@ class FRDGBuilder;
 class FSceneView;
 class FRHITexture;
 
-#define SPLAT_RENDERER_SHARE_ABI 1
+#define SPLAT_RENDERER_SHARE_ABI 2
 
 class ISplatRendererShare : public IModularFeature
 {

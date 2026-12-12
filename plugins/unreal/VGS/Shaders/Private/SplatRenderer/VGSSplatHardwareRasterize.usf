@@ -7,6 +7,7 @@
 #include "/Engine/Private/BlueNoise.ush"
 
 #include "VGSSplatCommon.ush"
+#include "VGSSplatSurfaceMoments.ush"
 
 #ifndef USE_BLUE_NOISE
 #define USE_BLUE_NOISE 0
@@ -243,8 +244,20 @@ void MainPS(
 #elif WRITE_EXPECTED_DEPTH
 	float LinearZ = ConvertFromDeviceZ(Input.Position.z) / ExpectedDepthScale;
 #if VGS_LIT
-	OutDepthMoments = float4(LinearZ, Input.ViewNormal.xy, 1.0f) * SrcAlpha; // VGS CHANGE
-	OutNormalZ = float4(Input.ViewNormal.z, Input.ObjectMotion, 1.0f) * SrcAlpha;
+	// VGS CHANGE: filter the normal, keeping the colour's actual transmittance in BOTH
+	// targets. Reducing alpha with normal confidence would expose progressively deeper
+	// layers, allowing back-facing normals to dominate faint skin.
+	// Depth and motion must describe the same visible layers as the colour.
+	// Evaluate at this pixel, not the splat centre: a wide splat can cross a grazing ray.
+	// SV_Position.w here is reciprocal clip W; force 1 to obtain unscaled NDC coordinates.
+	float3 Ray = float3(0.0f, 0.0f, 1.0f);
+	if (!IsOrthoProjection(View.ViewToClip))
+	{
+		const float2 Screen = SvPositionToScreenPosition(float4(Input.Position.xyz, 1.0f)).xy;
+		Ray = normalize(mul(float4(Screen, 1.0f, 1.0f), View.ClipToView).xyz);
+	}
+	VGSWriteSurfaceMoments(LinearZ, Input.ViewNormal, Input.ObjectMotion, SrcAlpha, VGSNormalVisibilityWeight(Input.ViewNormal, Ray),
+		OutDepthMoments, OutNormalZ);
 #else
 	OutDepthMoments = float4(LinearZ * SrcAlpha, 0.0f, 0.0f, SrcAlpha);
 #endif // VGS_LIT

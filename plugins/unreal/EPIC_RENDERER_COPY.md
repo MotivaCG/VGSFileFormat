@@ -225,6 +225,41 @@ All marked `VGS CHANGE`; `tools/vgs_renderer_changes.patch` is the exact diff.
 23. **5.9 final rename** (`copy_epic_splat_renderer.py`): `GAUSSIANSPLAT_API` (the log
     category, now in Epic's runtime module) becomes the renderer's export macro;
     `LogVGSSplat` is defined in `VGSSplatRendererModule.cpp`.
+24. **Deep shadow inset** (2026-12-12): the own shadow map now applies the component's
+    `ShadowInset`, as native shadow casters do. Its vertex shader uses the stored outward
+    normal (or the shortest axis oriented away from the bounds centre), transforms it with
+    the inverse transpose, and moves the caster inward in world centimetres before
+    rasterization. Previously this setting affected only native shadow maps; faint VGS
+    splats could still shadow their own receiver surface in blotches. The GPU depth test
+    checks that inset moves the nearest caster while retaining faint front occlusion.
+    The proxy carries the inset, so the shared renderer ABI is now 2.
+25. **Normal confidence preserves visibility** (2026-12-12). The lit raster's three
+    targets keep the same transmittance. Back-facing normals contribute nothing to the normal
+    numerator, through `VGSSplatSurfaceMoments.ush`, while depth and motion retain the
+    colour's visibility weights. Reducing the moments' alpha as well exposed deeper layers:
+    many faint back surfaces could reverse the visible skin's normal and produce changing
+    dark patches even without shadows. `Lighting.SurfaceMomentVisibility` draws the real
+    moment writer through hardware UNDER blending: a faint front surface and 64 low-confidence
+    back layers must keep colour transmittance, exactly the front normal, and normalized
+    depth and motion. Confidence fades continuously at grazing angles, using the ray through
+    the actual pixel rather than the splat centre. The raster pixel shader's reciprocal-W
+    `SV_Position.w` must be replaced with 1 when reconstructing NDC with
+    `SvPositionToScreenPosition`. The arm comparison at 11 source frames, including a chunk
+    transition, kept base colour identical; playback also checks the contact region.
+26. **Motion at faint edges** (2026-12-12): `VGSSplatGBuffer.usf` shares velocity evaluation
+    between its surface pass and `EdgeVelocityPS`. The latter writes only velocity, testing
+    against scene depth without changing it, where the capture's footprint is too faint to
+    write an opaque surface. Motion blur runs after temporal reconstruction and otherwise
+    reads the background velocity at those edge pixels, pulling background into hair and
+    limbs. `r.VGSSplat.Lit.EdgeVelocity` defaults to 1 and allows an A/B check with 0.
+27. **Born splats have no previous deformation** (2026-12-12): the default shading opacity
+    threshold is zero. Testing previous opacity only with `< threshold` accepted the zero
+    opacity and dummy origin of inactive records as history. Their first visible frame then
+    received a large false motion vector, and motion blur opened green holes in hair and
+    clothing. `VGSSplatMotion.ush` requires positive previous opacity as well as meeting the
+    threshold; otherwise it uses the current local position, retaining only actor motion.
+    `Lighting.MotionBirthVisibility` runs that production selection on the GPU at zero and
+    positive thresholds, checking born records, existing records, and actor translation.
 
 ### The LUTs
 
