@@ -688,18 +688,30 @@ void harmonizeNormals(const Splats &s, float *normals, float radius, int passes,
             }
         hoodSize[size_t(i)] = n;
     });
+    // Keep an observation term in every pass. Pure diffusion eventually flattens curved
+    // parts and drifts with sampling density, so a nearly static surface can relight when
+    // the capture replaces its splats. The original estimate retains 20% of the total
+    // weight; neighbours and temporal anchors still provide the other 80%.
+    const std::vector<Eigen::Vector3f> observations = normal;
+    constexpr float observationWeight = 0.25f;
     for (int pass = 0; pass < passes; ++pass) {
         const std::vector<Eigen::Vector3f> previous = normal;
         parallelFor(count, [&](int i) {
             const Eigen::Vector3f own = previous[size_t(i)];
             Eigen::Vector3f sum = Eigen::Vector3f::Zero();
+            float support = 0.0f;
             for (int j = 0; j < hoodSize[size_t(i)]; ++j) {
                 const uint32_t other = hoods[size_t(i) * size_t(k) + size_t(j)];
                 if (previous[other].dot(own) <= 0.0f) continue; // the other side of a thin part
-                sum += alpha[other] * hoodDistance[size_t(i) * size_t(k) + size_t(j)] * previous[other];
+                const float weight = alpha[other] * hoodDistance[size_t(i) * size_t(k) + size_t(j)];
+                sum += weight * previous[other];
+                support += weight;
             }
-            if (!anchor.empty() && anchorWeight[size_t(i)] > 0.0f && anchor[size_t(i)].dot(own) > 0.0f)
+            if (!anchor.empty() && anchorWeight[size_t(i)] > 0.0f && anchor[size_t(i)].dot(own) > 0.0f) {
                 sum += anchorWeight[size_t(i)] * anchor[size_t(i)];
+                support += anchorWeight[size_t(i)];
+            }
+            sum += observationWeight * support * observations[size_t(i)];
             if (sum.squaredNorm() > 1e-12f) normal[size_t(i)] = sum.normalized();
         });
     }

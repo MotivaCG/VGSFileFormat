@@ -994,6 +994,48 @@ private slots:
         QCOMPARE(opened(fromPlain),0);QCOMPARE(opened(viaMint),1);QCOMPARE(opened(kept),1);QCOMPARE(opened(mint),1);
         if (!qEnvironmentVariable("CHECK_VGS").isEmpty()) for (const auto &path:qEnvironmentVariable("CHECK_VGS").split(';')) qInfo("%s: antialiased %d",qPrintable(QFileInfo(path).fileName()),opened(path));
     }
+    void normalHarmonizationPreservesCurvatureWhileDenoising() {
+        // A curved strip with alternating 8-degree estimation noise. Unconstrained repeated
+        // averaging smooths the strip towards a plane and makes its direction depend on
+        // how many neighbours each frame contains. Keep curvature as well as removing noise.
+        constexpr int width=41,height=9,count=width*height;
+        const float pi=std::acos(-1.f);
+        std::vector<float> positions(count*3),observed(count*3),surface(count*3),opacity(count,.8f);
+        for (int y=0;y<height;++y) for (int x=0;x<width;++x) {
+            const int i=y*width+x;
+            const float theta=(float(x)/(width-1)-.5f)*1.4f,noise=((x+y)%2 ? 1.f : -1.f)*8*pi/180;
+            positions[i*3]=.08f*std::sin(theta);positions[i*3+1]=(y-4)*.002f;positions[i*3+2]=.08f*std::cos(theta);
+            surface[i*3]=std::sin(theta);surface[i*3+2]=std::cos(theta);
+            observed[i*3]=std::sin(theta+noise);observed[i*3+2]=std::cos(theta+noise);
+        }
+        gaussiannormals::Splats splats;splats.count=count;splats.position=positions.data();splats.opacity=opacity.data();
+        auto smoothed=observed;gaussiannormals::harmonizeNormals(splats,smoothed.data(),.04f,20);
+        auto angle=[&](const float *a,const float *b) {
+            const double dot=double(a[0])*b[0]+double(a[1])*b[1]+double(a[2])*b[2];
+            return std::acos(std::clamp(dot,-1.,1.))*180/pi;
+        };
+        double error=0,rawVariation=0,variation=0;int pairs=0;std::vector<double> errors;
+        for (int y=0;y<height;++y) for (int x=0;x<width;++x) {
+            const int i=y*width+x;errors.push_back(angle(smoothed.data()+i*3,surface.data()+i*3));error+=errors.back();
+            if (x>0) {rawVariation+=angle(observed.data()+i*3,observed.data()+(i-1)*3);variation+=angle(smoothed.data()+i*3,smoothed.data()+(i-1)*3);++pairs;}
+        }
+        error/=count;variation/=pairs;rawVariation/=pairs;std::sort(errors.begin(),errors.end());
+        qInfo("curved strip: mean surface error %.3f degrees, p95 %.3f; adjacent variation %.3f -> %.3f",error,errors[count*95/100],rawVariation,variation);
+        QVERIFY2(error<4.0,"Smoothing must preserve the observed curved surface.");
+        QVERIFY(errors[count*95/100]<11.0);
+        QVERIFY2(variation<rawVariation*.25,"The surface prior must retain substantial noise reduction.");
+    }
+    void normalHarmonizationKeepsThinSurfaceSidesSeparate() {
+        constexpr int side=15,count=side*side*2;
+        std::vector<float> position(count*3),normal(count*3),opacity(count,.8f);
+        for (int y=0;y<side;++y) for (int x=0;x<side;++x) for (int face=0;face<2;++face) {
+            const int i=(y*side+x)*2+face;position[i*3]=x*.002f;position[i*3+1]=y*.002f;position[i*3+2]=face ? -.001f : .001f;
+            normal[i*3+2]=face ? -1.f : 1.f;
+        }
+        gaussiannormals::Splats splats;splats.count=count;splats.position=position.data();splats.opacity=opacity.data();
+        gaussiannormals::harmonizeNormals(splats,normal.data(),.04f,20);
+        for (int i=0;i<count;++i) QVERIFY(i%2 ? normal[i*3+2]<-.999f : normal[i*3+2]>.999f);
+    }
     void normalCodesStayWithinADegree() {
         // Every direction, every axis order: under a degree, and a flat splat's normal at the pole.
         std::mt19937 random(3);std::normal_distribution<float> gauss;std::uniform_int_distribution<int> index(0,255);double worst=0;

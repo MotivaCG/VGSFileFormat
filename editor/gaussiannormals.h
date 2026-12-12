@@ -85,8 +85,9 @@ inline constexpr int kSurroundingViews = 256;
 // The method's version, written with the normals it made (the VGS editor's export provenance)
 // so that a re-export can keep them rather than compute them again. Raise it whenever the
 // normals it gives change: 2 is cameras all around with footprints and probes (2026-11-16); 3 adds
-// harmonizeNormals to the VGS export's normals (2026-11-17).
-inline constexpr int kNormalsVersion = 3;
+// harmonizeNormals to the VGS export's normals (2026-11-17); 4 retains the observed surface
+// direction during harmonization, preventing density-dependent diffusion drift (2026-12-12).
+inline constexpr int kNormalsVersion = 4;
 
 struct Splats {
     size_t count = 0;
@@ -127,7 +128,9 @@ Result computeNormals(const Splats &splats, const std::vector<View> &views, floa
 /*
  * Brings neighbouring normals into agreement: each becomes the mean of those around it within
  * `radius` (metres), weighted by opacity and by a Gaussian of the distance (sigma radius / 2),
- * leaving out those that face the other way, `passes` times. computeNormals'
+ * leaving out those that face the other way, `passes` times. Every pass also retains the
+ * original estimate as a surface constraint (20% of the combined weight), so denoising
+ * does not progressively flatten curves or depend strongly on sampling density. computeNormals'
  * own smoothing keeps creases by hardly listening beyond 35 degrees; that leaves neighbouring
  * splats 15 to 30 degrees apart, which a static capture never shows but a video does: as the
  * splats that cover a pixel change from frame to frame, a lit surface flickers. VGS export only.
