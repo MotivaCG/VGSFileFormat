@@ -28,8 +28,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVGSSplatSurfaceMomentsTest,
 
 bool FVGSSplatSurfaceMomentsTest::RunTest(const FString&)
 {
-	TArray<FLinearColor> Values;
-	ENQUEUE_RENDER_COMMAND(VGSSplatTestSurfaceMoments)([&Values](FRHICommandListImmediate& RHICmdList)
+	TArray<FLinearColor> Values, Filter;
+	ENQUEUE_RENDER_COMMAND(VGSSplatTestSurfaceMoments)([&Values, &Filter](FRHICommandListImmediate& RHICmdList)
 	{
 		FRDGBuilder Graph(RHICmdList);
 		FRDGTextureRef Targets[3];
@@ -69,11 +69,16 @@ bool FVGSSplatSurfaceMomentsTest::RunTest(const FString&)
 			int32 Pitch = 0;
 			const auto* Pixels = static_cast<const FFloat16Color*>(Readback->Lock(Pitch));
 			Values.Add(Pixels[2 * Pitch + 2].GetFloats());
+			Filter.Add(Pixels[2 * Pitch].GetFloats());
 			Readback->Unlock();
 		}
 	});
 	FlushRenderingCommands();
 	if (!TestEqual(TEXT("Three GPU targets read back"), Values.Num(), 3)) return false;
+	TestTrue(TEXT("Normal confidence reflects agreement relative to coverage"),
+		Filter[0].R == 0 && FMath::IsNearlyEqual(Filter[0].G, 0.02f, 0.0001f) && Filter[0].B > 0.999f);
+	TestTrue(TEXT("An unsupported centre accepts neighbours, a reliable fold rejects them"),
+		Filter[1].R > 0.999f && Filter[1].G < 0.001f);
 	TestTrue(TEXT("Depth and normal targets preserve color transmittance"),
 		FMath::IsNearlyEqual(Values[0].A, Values[1].A, 0.0005f) && FMath::IsNearlyEqual(Values[0].A, Values[2].A, 0.0005f));
 	TestTrue(TEXT("Back layers cannot reverse the front surface normal"), Values[2].R < -0.01f);

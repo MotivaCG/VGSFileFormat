@@ -179,12 +179,14 @@ struct Modifier {
     double bakeSize() const;
     // Preview lights never change captured colours. The last enabled Lighting modifier
     // supplies the rig and the normal field used by preview and export.
-    int lightingPreset = 0; // Original, Drive 1, Drive 2, Horror, Sun
+    int lightingPreset = 1; // Original, Drive 1 (default), Drive 2, Horror, Sun
     double selfIllumination = 0.1;
     double normalRadius = 0.04; // metres
     int normalPasses = 20;
     bool recalculateNormals = false;
     bool selfShadows = false;
+    double lightTurnSeconds = 10; // a full turn; zero keeps the rig still
+    bool lightClockwise = false;
     // Loop morph: frames added after End, `morphSeconds` long, that carry the capture back
     // to Start so a loop has no jump, guided by the markers. Negative, the morph overlaps the
     // range's last frames instead: the capture plays on and takes the correction on gradually,

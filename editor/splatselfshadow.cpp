@@ -30,6 +30,7 @@ bool intersects(const Node &node,const QVector3D &origin,const QVector3D &direct
 struct SplatSelfShadow::State {
     std::vector<Primitive> splats;
     std::vector<size_t> order;
+    std::vector<uint32_t> inverseOrder;
     std::vector<Node> nodes;
     size_t records=0;
     size_t chunk=size_t(-1);
@@ -67,7 +68,10 @@ struct SplatSelfShadow::State {
                 const float t=-QVector3D::dotProduct(o,v)/length;if (t<=bias || t>=end) continue;
                 const float distance=(o+v*t).lengthSquared();if (distance>12.25f) continue;
                 const float alpha=s.opacity*std::exp(-.5f*distance);if (alpha<2.f/255) continue;
-                transmittance*=1.f-std::min(alpha,.995f);if (transmittance<=.02f) break;
+                // Fade in over one bias width so submillimetre motion across the
+                // rejection plane cannot switch on a whole caster in one frame.
+                const float f=std::clamp((t-bias)/bias,0.f,1.f);
+                transmittance*=1.f-std::min(alpha,.995f)*f*f*(3.f-2.f*f);if (transmittance<=.02f) break;
             }
         }
         return transmittance;
@@ -77,16 +81,25 @@ SplatSelfShadow::SplatSelfShadow():d(std::make_unique<State>()) {}
 SplatSelfShadow::~SplatSelfShadow()=default;
 QVector3D SplatSelfShadow::extent() const {return d->nodes.empty() ? QVector3D() : d->nodes[0].hi-d->nodes[0].lo;}
 void SplatSelfShadow::gpuBuffers(std::vector<float> &nodes,std::vector<float> &splats) const {
-    nodes.clear();splats.clear();nodes.reserve(d->nodes.size()*8);splats.reserve(d->splats.size()*20);
-    for (const auto &node:d->nodes) {
-        const float first=node.count ? float(splats.size()/16+1) : 0;
-        nodes.insert(nodes.end(),{node.lo.x(),node.lo.y(),node.lo.z(),float(node.escape),node.hi.x(),node.hi.y(),node.hi.z(),first});
-        if (!node.count) continue;
-        for (size_t i=0;i<8;++i) {
-            if (i>=node.count) {splats.insert(splats.end(),16,0.f);continue;}
-            const auto &s=d->splats[d->order[node.first+i]];
-            splats.insert(splats.end(),{s.centre.x(),s.centre.y(),s.centre.z(),s.opacity,s.inverse[0].x(),s.inverse[0].y(),s.inverse[0].z(),float(s.source),s.inverse[1].x(),s.inverse[1].y(),s.inverse[1].z(),0,s.inverse[2].x(),s.inverse[2].y(),s.inverse[2].z(),0});
-        }
+    // Leaves already occupy contiguous, disjoint spans of order. Use those
+    // offsets directly so refitting needs neither padding nor a serial append.
+    nodes.resize(d->nodes.size()*8);splats.resize(d->order.size()*16);
+    for (size_t i=0;i<d->nodes.size();++i) {
+        const auto &node=d->nodes[i];
+        const float data[]={node.lo.x(),node.lo.y(),node.lo.z(),node.count ? -float(node.count) : float(node.escape),
+                            node.hi.x(),node.hi.y(),node.hi.z(),float(node.first)};
+        std::copy_n(data,8,nodes.data()+i*8);
+    }
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(8) if(d->order.size()>16384)
+#endif
+    for (int i=0;i<int(d->order.size());++i) {
+        const auto &s=d->splats[d->order[size_t(i)]];
+        const float data[]={s.centre.x(),s.centre.y(),s.centre.z(),s.opacity,
+                            s.inverse[0].x(),s.inverse[0].y(),s.inverse[0].z(),float(s.source),
+                            s.inverse[1].x(),s.inverse[1].y(),s.inverse[1].z(),float(d->order[size_t(i)]),
+                            s.inverse[2].x(),s.inverse[2].y(),s.inverse[2].z(),float(d->inverseOrder[size_t(i)])};
+        std::copy_n(data,16,splats.data()+size_t(i)*16);
     }
 }
 void SplatSelfShadow::build(const RenderFrame &frame,const QMatrix4x4 &model,const CompiledModifiers &modifiers) {
@@ -95,27 +108,52 @@ void SplatSelfShadow::build(const RenderFrame &frame,const QMatrix4x4 &model,con
     const bool dense=frame.records.size()<=std::max<size_t>(16,frame.points.size()*2);
     const bool refit=dense && d->dense && d->chunk==frame.chunkIndex && d->records==frame.records.size() && !d->nodes.empty();
     d->records=frame.records.size();d->chunk=frame.chunkIndex;d->dense=dense;
-    if (dense) d->splats.assign(d->records,Primitive{});else d->splats.clear();
+    d->splats.resize(dense ? d->records : frame.points.size());
     if (!refit) d->nodes.clear();
     auto filters=modifiers;if (frame.greensApplied) filters.greens.clear();
-    d->splats.reserve(frame.points.size());
-    for (const auto &point:frame.points) {
+    // The preview contains one point per active source ID. Clear omitted
+    // slots as well, so a previously visible caster cannot survive a refit.
+    const bool filtered=!filters.crops.isEmpty() || !filters.greens.isEmpty();
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(8) if(d->splats.size()>16384)
+#endif
+    for (int i=0;i<int(d->splats.size());++i) {
+        auto &slot=d->splats[size_t(i)];slot.opacity=0;
+        // Never partition inactive slots using coordinates from another chunk.
+        if (!refit) slot.centre={};
+    }
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(8) if(frame.points.size()>16384)
+#endif
+    for (int i=0;i<int(frame.points.size());++i) {
+        const auto &point=frame.points[size_t(i)];
         const size_t id=size_t(point.id);if (id>=frame.records.size() || point.modifierVisibility<.5f) continue;
         const auto &record=frame.records[id];const QVector3D position(point.position[0],point.position[1],point.position[2]),colour(point.color[0],point.color[1],point.color[2]);
-        if (!filters.keeps(model.map(position),colour,colour)) continue;
+        if (filtered && !filters.keeps(model.map(position),colour,colour)) continue;
         Primitive s;s.centre=position;s.source=id;s.opacity=std::clamp(record.color[3]*float(modifiers.opacity),0.f,.995f);if (s.opacity<2.f/255) continue;
         if (frame.normals.size()>=id*3+3) s.normal={frame.normals[id*3],frame.normals[id*3+1],frame.normals[id*3+2]};
-        const auto *r=record.rotation;const QQuaternion q=QQuaternion(r[3],r[0],r[1],r[2]).normalized();QVector3D variance;
+        const auto *r=record.rotation;const auto axes=QQuaternion(r[3],r[0],r[1],r[2]).normalized().toRotationMatrix();QVector3D variance;
         for (int axis=0;axis<3;++axis) {
-            QVector3D unit;unit[axis]=1;const auto direction=q.rotatedVector(unit);const float scale=std::max(record.scale[axis],1e-6f);s.inverse[axis]=direction/scale;
+            const QVector3D direction(axes(0,axis),axes(1,axis),axes(2,axis));const float scale=std::max(record.scale[axis],1e-6f);s.inverse[axis]=direction/scale;
             for (int c=0;c<3;++c) variance[c]+=direction[c]*direction[c]*scale*scale;
         }
         QVector3D extent;for (int c=0;c<3;++c) extent[c]=3.5f*std::sqrt(variance[c]);s.lo=s.centre-extent;s.hi=s.centre+extent;
-        if (dense) d->splats[id]=s;else d->splats.push_back(s);
+        d->splats[dense ? id : size_t(i)]=s;
     }
-    if (refit) {for (size_t i=d->nodes.size();i>0;--i) d->bound(d->nodes[i-1]);return;}
+    if (!dense) d->splats.erase(std::remove_if(d->splats.begin(),d->splats.end(),[](const Primitive &s){return s.opacity==0;}),d->splats.end());
+    if (refit) {
+        // Leaves are independent. Propagate their bounds to parents bottom-up.
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(8) if(d->nodes.size()>4096)
+#endif
+        for (int i=0;i<int(d->nodes.size());++i) if (d->nodes[size_t(i)].count) d->bound(d->nodes[size_t(i)]);
+        for (size_t i=d->nodes.size();i>0;--i) if (!d->nodes[i-1].count) d->bound(d->nodes[i-1]);
+        return;
+    }
     d->order.resize(d->splats.size());std::iota(d->order.begin(),d->order.end(),size_t(0));d->nodes.reserve(d->splats.size()/3+1);
     if (!d->splats.empty()) d->split(0,d->splats.size());
+    d->inverseOrder.resize(d->order.size());
+    for (size_t i=0;i<d->order.size();++i) d->inverseOrder[d->order[i]]=uint32_t(i);
 }
 std::vector<float> SplatSelfShadow::evaluate(const QVector<PresetLight> &lights,const QMatrix4x4 &model) const {
     std::vector<float> result(d->records*8,1.f);if (d->nodes.empty() || lights.empty()) return result;

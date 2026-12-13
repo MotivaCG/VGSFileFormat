@@ -33,6 +33,9 @@ void floats(QDataStream &s,std::vector<float> &v,bool writing) {
 
 QByteArray LightingNormals::key(const Project &p) {
     const auto *l=p.lighting();if (!l) return {};
+    if (p.plySequence.empty() && QFileInfo(p.asset).suffix().compare("ply",Qt::CaseInsensitive)==0) {
+        Project resolved=p;PlySequence source(p.asset,p.plySequence,p.captureSettings.plyFps);resolved.plySequence=source.spec();return key(resolved);
+    }
     QCryptographicHash hash(QCryptographicHash::Sha256);
     auto file=[&](const QString &path) {const QFileInfo f(path);hash.addData(f.absoluteFilePath().toUtf8());hash.addData(QByteArray(1,'\0'));hash.addData(QByteArray::number(f.size()));hash.addData(QByteArray(1,'\0'));hash.addData(QByteArray::number(f.lastModified().toMSecsSinceEpoch()));hash.addData(QByteArray(1,'\0'));};
     file(p.asset);
@@ -44,6 +47,11 @@ QByteArray LightingNormals::key(const Project &p) {
     }
     hash.addData(QJsonDocument(QJsonObject{{"version",gaussiannormals::kNormalsVersion},{"radius",l->normalRadius},{"passes",l->normalPasses},{"recalculate",l->recalculateNormals},{"rowOffset",p.captureSettings.plyRowOffset}}).toJson(QJsonDocument::Compact));
     return hash.result().toHex();
+}
+int LightingNormals::bakedChunks(const Project &p) {
+    const QDir directory(QStandardPaths::writableLocation(QStandardPaths::CacheLocation)+"/normal-bakes/"+QString::fromLatin1(key(p)));
+    int ready=0;for (const auto &file:directory.entryInfoList({"*.normals"},QDir::Files)) {bool numeric=false;file.completeBaseName().toULongLong(&numeric);if (numeric && file.size()>=36) ++ready;}
+    return ready;
 }
 
 struct LightingNormals::State {
@@ -57,6 +65,11 @@ struct LightingNormals::State {
     NormalsChain chain;
     size_t prepared=0,current=size_t(-1);
     Field field;
+    size_t localIndex=size_t(-1);
+    std::shared_ptr<const std::vector<float>> local;
+    bool localBaked=false;
+    size_t prefetchedIndex=size_t(-1);
+    std::shared_ptr<const std::vector<float>> prefetchedNormals;
     std::mutex mutex;
     bool opened=false;
     explicit State(const Project &p):project(p) {
@@ -95,6 +108,20 @@ struct LightingNormals::State {
             floats(stream,out.local,false);floats(stream,out.boundary.position,false);floats(stream,out.boundary.normal,false);floats(stream,out.boundary.opacity,false);
             return stream.status()==QDataStream::Ok && f.atEnd() && out.local.size()%3==0 && out.boundary.position.size()==out.boundary.normal.size() && out.boundary.normal.size()==out.boundary.opacity.size()*3;
         } catch (const std::exception &) {out={};return false;}
+    }
+    bool loadLocal(size_t index,std::vector<float> &normals) {
+        QFile file(path(index));
+        if (!file.open(QIODevice::ReadOnly)) return false;
+        try {
+            QDataStream stream(&file);
+            quint32 magic=0;
+            stream>>magic;
+            if (magic!=0x564e4231) return false;
+            floats(stream,normals,false);
+            return stream.status()==QDataStream::Ok && normals.size()%3==0 && file.bytesAvailable()>=24;
+        } catch (const std::exception &) {
+            return false;
+        }
     }
     void save(size_t index,Field &out) {
         if (!QDir().mkpath(directory)) throw std::runtime_error("Cannot create normal bake folder.");
@@ -156,12 +183,23 @@ struct LightingNormals::State {
     const Field &get(size_t index,const ExportProgress &progress) {
         if (current==index) return field;
         open();if (index>=header.chunks.size()) throw std::runtime_error("Normal bake: source chunk out of range.");
+        // A complete cached field needs no predecessor work. Only a missing chunk needs
+        // the source-order chain below, which reconstructs its anchors before computing it.
+        if (load(index,field)) {current=index;return field;}
         // Build/load the prefix in source order. A seek and sequential playback therefore
         // use exactly the same boundary anchors, including when a bake is resumed.
         while (prepared<=index) {
             const size_t next=prepared;Field value;
-            report(progress,int(next*100/std::max<size_t>(1,header.chunks.size())),QStringLiteral("Normals: chunk %1 / %2").arg(next+1).arg(header.chunks.size()));
-            if (!load(next,value)) {value=compute(next,progress);save(next,value);}
+            const int percent=int(next*100/header.chunks.size());
+            const auto part=QStringLiteral("Normals: chunk %1 / %2").arg(next+1).arg(header.chunks.size());
+            report(progress,percent,part);
+            if (!load(next,value)) {
+                const ExportProgress step=[&](int,const QString &message) {
+                    return !progress || progress(percent,part+QStringLiteral("\n")+message);
+                };
+                value=compute(next,step);
+                save(next,value);
+            }
             publishNormals(chain,next,value.boundary);
             if (next>0) chain.last.erase(next-1);
             field=std::move(value);current=next;++prepared;
@@ -172,13 +210,58 @@ struct LightingNormals::State {
 };
 LightingNormals::LightingNormals(const Project &p):d(std::make_unique<State>(p)) {}
 LightingNormals::~LightingNormals()=default;
-void LightingNormals::apply(RenderFrame &f,const ExportProgress &progress) {
+std::shared_ptr<const std::vector<float>> LightingNormals::previewLocal(size_t index,const PackedChunk *stored) {
+    std::lock_guard<std::mutex> guard(d->mutex);
+    if (d->localIndex!=index) {
+        d->localIndex=index;
+        d->local.reset();
+        d->localBaked=false;
+    }
+    if (d->localBaked) return d->local;
+    if (d->prefetchedIndex==index && d->prefetchedNormals &&
+        (!stored || d->prefetchedNormals->size()==size_t(stored->splats)*3)) {
+        d->local=std::move(d->prefetchedNormals);
+        d->localBaked=true;
+        return d->local;
+    }
+
+    // A bake runs independently and atomically publishes each finished chunk.
+    std::vector<float> cached;
+    if (d->loadLocal(index,cached) && (!stored || cached.size()==size_t(stored->splats)*3)) {
+        d->local=std::make_shared<const std::vector<float>>(std::move(cached));
+        d->localBaked=true;
+        return d->local;
+    }
+    if (d->local || !stored || stored->normals.size()!=stored->splats ||
+        std::none_of(stored->normals.begin(),stored->normals.end(),[](uint32_t word) {return (word&0x10000u)!=0;})) return d->local;
+
+    auto normals=std::make_shared<std::vector<float>>(size_t(stored->splats)*3);
+    for (size_t i=0;i<stored->splats;++i) {
+        const uint32_t word=stored->normals[i];
+        if (!(word&0x10000u)) continue;
+        const uint32_t scale=stored->splatA[i*4+3];
+        const uint8_t code[2]={uint8_t(word),uint8_t(word>>8)},axes[3]={uint8_t(scale),uint8_t(scale>>8),uint8_t(scale>>16)};
+        vgs::decodeNormal(code,axes,normals->data()+i*3);
+    }
+    d->local=std::move(normals);
+    return d->local;
+}
+void LightingNormals::prefetchBaked(size_t index) {
+    std::lock_guard<std::mutex> guard(d->mutex);
+    if (d->prefetchedIndex==index || d->localIndex==index) return;
+    d->prefetchedIndex=index;
+    d->prefetchedNormals.reset();
+    std::vector<float> normals;
+    if (d->loadLocal(index,normals))
+        d->prefetchedNormals=std::make_shared<const std::vector<float>>(std::move(normals));
+}
+void LightingNormals::applyPreview(RenderFrame &f) {
     if (!d->project.lighting()->recalculateNormals && !f.normals.empty() && QFileInfo(d->project.asset).suffix().compare("ply",Qt::CaseInsensitive)!=0) return;
-    std::lock_guard<std::mutex> guard(d->mutex);const auto &field=d->get(f.chunkIndex,progress);
-    if (field.local.size()!=f.records.size()*3) throw std::runtime_error("Normal bake does not match the source frame.");
-    f.normals.resize(field.local.size());
+    const auto normals=previewLocal(f.chunkIndex);
+    if (!normals || normals->size()!=f.records.size()*3) return;
+    f.normals.resize(normals->size());
     for (size_t i=0;i<f.records.size();++i) {
-        const auto *q=f.records[i].rotation;const QVector3D local(field.local[i*3],field.local[i*3+1],field.local[i*3+2]);
+        const auto *q=f.records[i].rotation;const QVector3D local((*normals)[i*3],(*normals)[i*3+1],(*normals)[i*3+2]);
         const auto n=QQuaternion(q[3],q[0],q[1],q[2]).normalized().rotatedVector(local);
         f.normals[i*3]=n.x();f.normals[i*3+1]=n.y();f.normals[i*3+2]=n.z();
     }

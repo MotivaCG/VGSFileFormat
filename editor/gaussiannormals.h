@@ -87,7 +87,8 @@ inline constexpr int kSurroundingViews = 256;
 // normals it gives change: 2 is cameras all around with footprints and probes (2026-11-16); 3 adds
 // harmonizeNormals to the VGS export's normals (2026-11-17); 4 retains the observed surface
 // direction during harmonization, preventing density-dependent diffusion drift (2026-12-12).
-inline constexpr int kNormalsVersion = 4;
+// 5 preserves the magnitude of the previous chunk's weighted normal sum.
+inline constexpr int kNormalsVersion = 5;
 
 struct Splats {
     size_t count = 0;
@@ -144,7 +145,7 @@ void harmonizeNormals(const Splats &splats, float *normals, float radius, int pa
 /*
  * For harmonizeNormals' anchors: for each query position (where `use` is non-zero, or all), the
  * opacity- and distance-weighted mean of the anchor normals within `radius` (as harmonizeNormals
- * weighs neighbours), and the sum of those weights; 0 where none is near.
+ * weighs neighbours), and the length of the weighted sum; 0 where votes cancel or none is near.
  */
 void anchorNormals(const float *queryPositions, const uint8_t *use, size_t count,
                    const float *anchorPositions, const float *anchorNormals, const float *anchorOpacities,

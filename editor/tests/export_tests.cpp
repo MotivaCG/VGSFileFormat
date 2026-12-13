@@ -33,6 +33,7 @@
 #include <random>
 #include <QElapsedTimer>
 #include <QImage>
+#include <QQuaternion>
 #include <QPainter>
 #include <numeric>
 #include <qfloat16.h>
@@ -1004,6 +1005,7 @@ private slots:
         QVERIFY(read.lighting());QCOMPARE(read.lighting()->lightingPreset,3);QCOMPARE(read.lighting()->selfIllumination,.42);QCOMPARE(read.lighting()->normalPasses,20);
         const auto key=LightingNormals::key(p);p.modifiers[0].lightingPreset=0;p.modifiers[0].selfIllumination=1;QCOMPARE(LightingNormals::key(p),key);
         p.modifiers[0].selfShadows=true;QCOMPARE(LightingNormals::key(p),key);
+        p.modifiers[0].lightTurnSeconds=12;p.modifiers[0].lightClockwise=true;QCOMPARE(LightingNormals::key(p),key);
         p.modifiers[0].normalRadius=.06;QVERIFY(LightingNormals::key(p)!=key);
         QCOMPARE(inspectionPresetNames().size(),5);QVERIFY(inspectionPreset(0,{},1).empty());QCOMPARE(inspectionPreset(4,{},1).size(),2);
         for (const auto &light:inspectionPreset(4,{},1)) QVERIFY(light.directional);
@@ -1022,6 +1024,14 @@ private slots:
         PresetLight point;point.position={0,0,.25f};QVERIFY(shadows.evaluate({point},{})[0]>.99f);point.position.setZ(1);QVERIFY(shadows.evaluate({point},{})[0]<.15f);
         f.records[1].color[3]=.25f;shadows.build(f,{},modifiers);const auto transparent=shadows.evaluate({sun},{});QVERIFY(transparent[0]>.74f && transparent[0]<.77f);
         f.points[1].modifierVisibility=0;shadows.build(f,{},modifiers);QVERIFY(shadows.evaluate({sun},{})[0]>.99f);
+        // The small fixture uses the minimum 2 mm normal offset and 0.5 mm ray bias.
+        // A caster crossing it must darken the receiver progressively.
+        f.points[1].modifierVisibility=1;f.records[1].color[3]=.9f;
+        auto at=[&](float z) {
+            f.records[1].position[2]=f.points[1].position[2]=z;
+            shadows.build(f,{},modifiers);return shadows.evaluate({sun},{})[0];
+        };
+        QVERIFY(at(.00249f)>.99f);QVERIFY(std::abs(at(.00275f)-.55f)<.01f);QVERIFY(at(.00301f)<.11f);
     }
     void lightingNormalBakeMatchesPreviewAndExport_data() {
         QTest::addColumn<QString>("format");for (const auto &format:{"vgs","mint","ply","ply-stored"}) QTest::newRow(format)<<QString(format);
@@ -1041,8 +1051,15 @@ private slots:
         CaptureWorker worker;FramePtr shown;QString failure;
         connect(&worker,&CaptureWorker::decoded,[&](FramePtr f,quint64) {shown=f;});connect(&worker,&CaptureWorker::failed,[&](const QString &e,quint64,bool) {failure=e;});
         worker.open(p.asset,1,false);worker.decode(0,1,false,p);QVERIFY2(failure.isEmpty(),qPrintable(failure));QVERIFY(shown);QCOMPARE(shown->normals.size(),shown->records.size()*3);
-        RenderFrame warm=*shown;warm.normals.clear();LightingNormals reopened(p);bool recomputed=false;
-        reopened.apply(warm,[&](int,const QString &message) {recomputed|=message.contains("Computing normals");return true;});QVERIFY(!recomputed);QVERIFY(warm.normals==shown->normals);
+        RenderFrame warm=*shown;warm.normals.clear();LightingNormals reopened(p);
+        reopened.applyPreview(warm);QVERIFY(warm.normals==shown->normals);
+        QCOMPARE(LightingNormals::bakedChunks(p),format.startsWith("ply") ? 1 : 2);
+        const auto local=reopened.previewLocal(0);
+        QVERIFY(local);QCOMPARE(local->size(),shown->records.size()*3);QVERIFY(local==reopened.previewLocal(0));
+        for (size_t i=0;i<shown->records.size();++i) {
+            const auto *q=shown->records[i].rotation;const auto n=QQuaternion(q[3],q[0],q[1],q[2]).normalized().rotatedVector({(*local)[i*3],(*local)[i*3+1],(*local)[i*3+2]});
+            QVERIFY(QVector3D::dotProduct(n,{shown->normals[i*3],shown->normals[i*3+1],shown->normals[i*3+2]})>.9999f);
+        }
         const auto output=dir.filePath("lit.vgs");exportCaptureFile(p,output);auto result=vgsdec::Capture::openFile(output.toStdString());const auto &decoded=result.setTime(0,false);
         QCOMPARE(decoded.splatCount,quint64(shown->records.size()));QVERIFY(decoded.normals);
         for (size_t i=0;i<shown->records.size();++i) {
@@ -1053,7 +1070,7 @@ private slots:
         if (format=="vgs") {
             // Seeking into a later chunk first uses the same predecessor anchors as playback.
             worker.decode(1./25,1,false,p);QVERIFY2(failure.isEmpty(),qPrintable(failure));RenderFrame later=*shown;later.normals.clear();
-            LightingNormals seek(p);seek.apply(later);QVERIFY(later.normals==shown->normals);
+            LightingNormals seek(p);seek.prefetchBaked(later.chunkIndex);seek.applyPreview(later);QVERIFY(later.normals==shown->normals);
             p.transform.scale={1.5f,.7f,1};const auto ply=dir.filePath("scaled.ply");exportFramePly(p,0,ply);PlySequence exported(ply);const auto scaled=exported.frame(0,false);
             QVERIFY(!scaled.normal.empty());QCOMPARE(scaled.count,decoded.splatCount);
             for (size_t i=0;i<scaled.count;++i) {
@@ -1071,6 +1088,15 @@ private slots:
             if (message=="Normals: chunk 1 / 2") currentChunk=0;if (message=="Normals: chunk 2 / 2") currentChunk=1;
             if (message.contains("Computing normals")) {recomputedFirst|=currentChunk==0;second|=currentChunk==1;}return true;
         });QVERIFY(!recomputedFirst);QVERIFY(second);
+    }
+    void normalAnchorsKeepOnlyTheAgreedDirection() {
+        // Two faces of a thin canopy overlap in the search radius. Their residual
+        // must not steer the next chunk as strongly as two agreeing neighbours.
+        const float origin[3]={},positions[6]={},opacity[2]={1.f,.99f};
+        float normals[6]={0,0,1, 0,0,-1},n[3],weight;
+        auto sample=[&] {gaussiannormals::anchorNormals(origin,nullptr,1,positions,normals,opacity,2,.04f,n,&weight);};
+        sample();QVERIFY(std::abs(n[2]*weight-.01f)<1e-5f);
+        normals[5]=1;sample();QVERIFY(std::abs(n[2]*weight-1.99f)<1e-5f);
     }
     void normalHarmonizationPreservesCurvatureWhileDenoising() {
         // A curved strip with alternating 8-degree estimation noise. Unconstrained repeated

@@ -14,7 +14,7 @@
 #include "pgscapture.h"
 #include "pgsexport.h"
 #include "pgsproject.h"
-#include <QCheckBox>
+#include <QComboBox>
 #include "pgswindow.h"
 #include "pgsqueue.h"
 #include <QSettings>
@@ -421,8 +421,8 @@ void PgsEditorTests::lightsShadeTheSplats() {
     const QRect centre(viewport->width()/2-20,viewport->height()/2-20,40,40);
     auto shot=[&] {viewport->update();QTest::qWait(50);return viewport->grabFramebuffer();};
     const QImage unlit=shot();
-    auto *selfShadows=window.findChild<QCheckBox *>("selfShadows");QVERIFY(selfShadows);QVERIFY(!selfShadows->isChecked());
-    selfShadows->setChecked(true);QVERIFY(window.project().selfShadows);QVERIFY(viewport->selfShadows());selfShadows->setChecked(false);QVERIFY(!viewport->selfShadows());
+    auto *selfShadows=window.findChild<QComboBox *>("selfShadows");QVERIFY(selfShadows);QCOMPARE(selfShadows->count(),2);QCOMPARE(selfShadows->currentIndex(),0);
+    selfShadows->setCurrentIndex(1);QVERIFY(window.project().selfShadows);QVERIFY(viewport->selfShadows());selfShadows->setCurrentIndex(0);QVERIFY(!viewport->selfShadows());
     // A light that is off changes nothing.
     window.addLight(true);window.project().lights[0].enabled=false;window.selectLight(-1);
     QVERIFY(!viewport->lit());

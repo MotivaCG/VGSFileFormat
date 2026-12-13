@@ -1,6 +1,24 @@
 // VGS: normal confidence filters the numerator, never visibility of deeper layers.
 #pragma once
 
+// Keep the length lost by normalisation. A covered pixel can still have no reliable
+// direction (back faces, or opposing grazing normals). It must not cast a full vote
+// for the camera-facing fallback in its neighbours' bilateral filter.
+float4 VGSResolveNormalMoment(float3 Sum, float Coverage)
+{
+	const float Length2 = dot(Sum, Sum);
+	const float InvLength = rsqrt(max(Length2, 1e-12f));
+	const float Confidence = saturate(Length2 * InvLength / max(Coverage, 1e-4f));
+	return float4(Length2 > 1e-12f ? Sum * InvLength : float3(0, 0, -1), Confidence);
+}
+
+float VGSNormalAgreement(float3 Centre, float Confidence, float3 Tap)
+{
+	const float Alike = saturate(dot(Centre, Tap));
+	// With no reliable centre, let nearby samples at the same depth fill the gap.
+	return lerp(1.0f, Alike * Alike * Alike * Alike, smoothstep(0.0f, 0.25f, Confidence));
+}
+
 float VGSNormalVisibilityWeight(float3 Normal, float3 ViewRay)
 {
 	// An opaque visible surface cannot use a back-facing layer's outward normal.

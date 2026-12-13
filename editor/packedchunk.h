@@ -118,6 +118,8 @@ std::shared_ptr<PackedChunk> packChunk(const vgsdec::ChunkData &, unsigned shDeg
 // What a packed frame carries besides its chunk.
 struct PackedFrame {
     PackedChunkPtr chunk;
+    // Lighting: chunk-local baked normals, uploaded once and rotated with the splats on GPU.
+    std::shared_ptr<const std::vector<float>> localNormals;
     PackedInstant instant;
     std::vector<float> basis;
     // The decoder's positions at the instant, moved, for sorting and picking; and which

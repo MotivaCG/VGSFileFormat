@@ -198,7 +198,8 @@ signals:
     void cacheFinished(int done,int total,bool limited,QString error,quint64 generation,quint64 request);
     void cacheReduced(quint64 generation);
     void cacheComputing(int groups,quint64 generation,quint64 revision);
-    void normalsProgress(QString message);
+    void cacheNormalsProgress(int percent,QString message,quint64 generation,quint64 request);
+    void normalBakeChanged(QByteArray key,int chunks);
     void cacheStateReady(PreviewCacheState state,quint64 generation);
 private:
     class FileSource;
@@ -211,6 +212,7 @@ private:
     std::unique_ptr<class PackedChunkSource> displaySource_;
     std::unique_ptr<class LightingNormals> lightingNormals_;
     QByteArray lightingNormalsKey_;
+    size_t lightingNormalsChunk_=size_t(-1);
 #endif
     bool previewNormals_=false;
     bool packedDisplay_=false,packedDisplayFailed_=false;

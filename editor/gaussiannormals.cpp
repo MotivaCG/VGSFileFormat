@@ -745,15 +745,17 @@ void anchorNormals(const float *queryPositions, const uint8_t *use, size_t count
         result.init(found, distance);
         tree.findNeighbors(result, queryPositions + size_t(i) * 3, nanoflann::SearchParameters());
         Eigen::Vector3f sum = Eigen::Vector3f::Zero();
-        float weight = 0.0f;
         for (size_t j = 0; j < result.size(); ++j) {
             if (distance[j] > radius2) continue;
             const float w = std::clamp(anchorOpacities[found[j]], 0.0f, 1.0f) * std::exp(-distance[j] * inverseTwoSigma2);
             sum += w * Eigen::Vector3f(anchorNormalsIn[found[j] * 3], anchorNormalsIn[found[j] * 3 + 1], anchorNormalsIn[found[j] * 3 + 2]);
-            weight += w;
         }
         if (sum.squaredNorm() <= 1e-12f) return;
-        sum.normalize();
+        // Preserve the actual vector sum when packing these votes into one anchor.
+        // Opposite faces of a thin object can otherwise give a tiny residual the
+        // weight of both surfaces at the next chunk boundary.
+        const float weight = sum.norm();
+        sum /= weight;
         for (int c = 0; c < 3; ++c) outNormals[size_t(i) * 3 + c] = sum[c];
         outWeights[i] = weight;
     });

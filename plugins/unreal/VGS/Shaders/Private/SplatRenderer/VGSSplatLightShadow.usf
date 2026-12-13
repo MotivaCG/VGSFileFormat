@@ -139,11 +139,16 @@ void MainPS(float4 Position : SV_Position, float2 Q : TEXCOORD0, float Depth : T
 	const float Alpha = min(Opacity * exp(-0.5f * dot(Q, Q)), 0.995f);
 	if (Alpha < 1.0f / 255.0f) discard;
 	const float NormalizedDepth = saturate((Depth / GridExtent.z + 1.0f) * 0.5f);
-	const uint Layer = min(uint(NormalizedDepth * 64.0f), 63u);
+	// Deposit between bin centres. Crossing a boundary used to transfer all optical
+	// depth at once. Round only one share so the final prefix is exactly conserved.
+	const float Bin = clamp(NormalizedDepth * 64.0f - 0.5f, 0.0f, 63.0f);
+	const uint Layer = uint(Bin);
 	InterlockedMin(NearestDepth[uint(Position.y) * uint(GridResolution) + uint(Position.x)], asuint(NormalizedDepth));
 	const uint Index = (Layer * uint(GridResolution) + uint(Position.y)) * uint(GridResolution) + uint(Position.x);
 	const uint Tau = uint(round(-log(1.0f - Alpha) * OpticalDepthScale));
-	InterlockedAdd(OpticalDepth[Index], Tau);
+	const uint NextTau = uint(round(frac(Bin) * float(Tau)));
+	if (Tau > NextTau) InterlockedAdd(OpticalDepth[Index], Tau - NextTau);
+	if (NextTau > 0u) InterlockedAdd(OpticalDepth[Index + uint(GridResolution) * uint(GridResolution)], NextTau);
 }
 #endif
 

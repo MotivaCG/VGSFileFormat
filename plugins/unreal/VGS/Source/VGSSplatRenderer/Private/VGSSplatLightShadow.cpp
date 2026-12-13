@@ -276,7 +276,7 @@ bool FVGSSplatDeepShadowDepthTest::RunTest(const FString& Parameters)
 		if (!Readback.IsReady()) return;
 		int32 Pitch = 0;
 		const FFloat16* Pixels = static_cast<const FFloat16*>(Readback.Lock(Pitch));
-		for (int32 Layer : {0, 31, 63}) Values.Add(Pixels[((Layer / 8) * 8 + 4) * Pitch + (Layer % 8) * 8 + 4].GetFloat());
+		for (int32 Layer : {0, 31, 63, 7, 8}) Values.Add(Pixels[((Layer / 8) * 8 + 4) * Pitch + (Layer % 8) * 8 + 4].GetFloat());
 		Values.Add(Pixels[68 * Pitch + 4].GetFloat());
 		Readback.Unlock();
 
@@ -297,14 +297,16 @@ bool FVGSSplatDeepShadowDepthTest::RunTest(const FString& Parameters)
 		Readback.Unlock();
 	});
 	FlushRenderingCommands();
-	if (!TestEqual(TEXT("GPU samples available"), Values.Num(), 5)) return false;
+	if (!TestEqual(TEXT("GPU samples available"), Values.Num(), 7)) return false;
 	const double Falloff = FMath::Exp(-0.5 * (0.125 * 0.125 * 2) / (0.2 * 0.2 + 0.015625));
 	const float Front = float(FMath::Pow(1.0 - 0.05 * Falloff, 20));
 	TestTrue(TEXT("Nothing before the first caster"), FMath::IsNearlyEqual(Values[0], 1.0f, 0.001f));
 	TestTrue(TEXT("Faint front layers shadow a receiver before the strong back layer"), FMath::IsNearlyEqual(Values[1], Front, 0.002f));
 	TestTrue(TEXT("Back layer only affects receivers behind it"), FMath::IsNearlyEqual(Values[2], Front * float(1.0 - 0.2 * Falloff), 0.002f));
-	TestTrue(TEXT("Nearest depth preserves the front surface"), FMath::IsNearlyEqual(Values[3], 0.125f, 0.001f));
-	TestTrue(TEXT("Shadow inset moves the own map's caster inward in world units"), FMath::IsNearlyEqual(Values[4], 0.25f, 0.001f));
+	TestTrue(TEXT("At a bin boundary each side receives half the optical depth"),
+		FMath::IsNearlyEqual(Values[3], FMath::Sqrt(Front), 0.002f) && FMath::IsNearlyEqual(Values[4], Front, 0.002f));
+	TestTrue(TEXT("Nearest depth preserves the front surface"), FMath::IsNearlyEqual(Values[5], 0.125f, 0.001f));
+	TestTrue(TEXT("Shadow inset moves the own map's caster inward in world units"), FMath::IsNearlyEqual(Values[6], 0.25f, 0.001f));
 	AddInfo(FString::Printf(TEXT("Depth transmittance before/middle/after: %.6f %.6f %.6f (middle reference %.6f)"), Values[0], Values[1], Values[2], Front));
 	return true;
 }

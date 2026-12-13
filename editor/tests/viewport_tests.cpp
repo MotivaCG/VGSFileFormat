@@ -16,6 +16,7 @@
 #include "vgssign.h"
 #include "mintwriter.h"
 #include "project.h"
+#include "lightingnormals.h"
 #include <QFileInfo>
 #include <QFile>
 #include <QTemporaryDir>
@@ -131,8 +132,13 @@ class ViewportTests : public QObject {
         QObject::connect(&worker,&CaptureWorker::decoded,[&](FramePtr frame,quint64) {latest=frame;});
         QObject::connect(&worker,&CaptureWorker::failed,[&](QString message,quint64,bool) {error=message;});
         worker.open(path,1,true);QVERIFY2(error.isEmpty(),qPrintable(error));
-        Project project;project.modifiers=stack;project.previewPlaying=true;project.out=info.duration;
+        Project project;project.asset=path;project.modifiers=stack;project.previewPlaying=true;project.out=info.duration;
         Viewport viewport;viewport.resize(480,360);viewport.setGrid(false);viewport.setFrontMarker(false);viewport.setAxes(false);
+        if (const auto *lighting=project.lighting()) {
+            LightingNormals bake(project);bake.bake();
+            viewport.enableLighting();Viewport::ViewLight light;light.directional=true;light.direction={-.3f,-.5f,-1};light.intensity=2;
+            viewport.setLights({light},.25f);viewport.setSelfShadows(lighting->selfShadows);
+        }
         viewport.setSplatRendering(true);viewport.setSplatShDegree(-1);viewport.setSplatAntialiasing(info.antialiased);
         viewport.fit(info.minimum,info.maximum);viewport.show();QVERIFY(QTest::qWaitForWindowExposed(&viewport));
         Project paused=project;paused.previewPlaying=false;
@@ -141,6 +147,7 @@ class ViewportTests : public QObject {
             QVERIFY2(error.isEmpty(),qPrintable(error));
             QVERIFY2(frame && frame->packed,qPrintable(QString("%1 at %2 s: no packed display").arg(what).arg(t)));
             QVERIFY(!frame->records.empty());
+            if (project.lighting()) {QVERIFY(frame->normals.empty());QVERIFY(frame->packed->localNormals);QCOMPARE(frame->packed->localNormals->size(),frame->records.size()*3);}
             if (info.shDegree>0) QVERIFY2(frame->shOmitted && frame->sh.empty(),qPrintable(what+": played frame decoded its SH"));
             latest.reset();worker.decode(t,1,true,paused);const auto full=latest;
             QVERIFY(full && !full->packed && !full->shOmitted);
@@ -171,7 +178,7 @@ class ViewportTests : public QObject {
     }
     // A capture both ways, .vgs and .mint, from the same frames: four one-interval chunks of
     // 3000 splats at SH3 with some green ones, moving, turning and dying.
-    static QStringList writeDisplayCaptures(const QString &dir) {
+    static QStringList writeDisplayCaptures(const QString &dir,bool normals=false) {
         const int frames=4,count=3000;
         vgs::Header h;h.frameCount=h.durationTicks=frames;h.timeDenominator=25;h.chunks.resize(frames);h.shDegree=3;
         for (int i=0;i<frames;++i) {h.chunks[i].startTick=i;h.chunks[i].intervals=1;}
@@ -184,6 +191,7 @@ class ViewportTests : public QObject {
                 f.position.insert(f.position.end(),{spread*gauss(random)+t,1+spread*gauss(random),spread*gauss(random)});
                 QQuaternion q=QQuaternion::fromEulerAngles(360*unit(random)+40*float(frame),360*unit(random),360*unit(random));
                 f.rotation.insert(f.rotation.end(),{q.x(),q.y(),q.z(),q.scalar()});
+                if (normals) {const auto n=q.rotatedVector({0,0,1});f.normal.insert(f.normal.end(),{n.x(),n.y(),n.z()});}
                 f.scale.insert(f.scale.end(),{.01f+.03f*unit(random),.01f+.03f*unit(random),.003f+.01f*unit(random)});
                 f.opacity.push_back(.3f+.7f*unit(random));
                 // A third green-tinted, for Remove green and the despill.
@@ -244,6 +252,30 @@ private slots:
         f->records[1].position[2]=f->points[1].position[2]=1.5f;viewport.setFrame(f);viewport.setSelfShadows(true);
         const auto moved=shot();QVERIFY(moved.pixelColor(centre).red()-shadowed.pixelColor(centre).red()>20);
     }
+    void selfShadowSpatialOrderPreservesBlending() {
+        auto f=std::make_shared<RenderFrame>();f->records.resize(19);f->total=19;
+        // Uneven leaves, overlapping colours and an axis-parallel light.
+        // Source order deliberately differs from both spatial and depth order.
+        for (size_t i=0;i<19;++i) {
+            auto &r=f->records[i];r.position[0]=.045f*float(int((i*7)%19)-9);r.position[2]=.04f*float((i*5)%9);
+            r.rotation[3]=1;r.scale[0]=r.scale[1]=.09f;r.scale[2]=.005f;
+            r.color[0]=i%2 ? .8f : .2f;r.color[1]=.3f;r.color[2]=1-r.color[0];r.color[3]=.6f;
+            PointVertex p{};std::copy_n(r.position,3,p.position);std::copy_n(r.color,3,p.color);p.id=float(i);
+            f->points.push_back(p);f->normals.insert(f->normals.end(),{0,0,1});
+        }
+        Viewport view;view.resize(400,300);view.setGrid(false);view.setAxes(false);view.setFrontMarker(false);
+        view.enableLighting();view.setLightIcons(false);view.setSplatRendering(true);view.setModifiers({});
+        Camera camera;camera.target={};camera.yaw=camera.pitch=0;camera.distance=2;view.setCamera(camera);
+        Viewport::ViewLight sun;sun.directional=true;sun.direction={0,0,-1};sun.intensity=1;
+        view.setLights({sun},0);view.setFrame(f);view.show();QVERIFY(QTest::qWaitForWindowExposed(&view));
+        const auto unshadowed=view.grabFramebuffer();view.setSelfShadows(true);
+        const auto spatial=view.grabFramebuffer();QVERIFY(spatial!=unshadowed);
+        // An extra inactive record forces the unpermuted float path with the
+        // same visible points, lights and transparency.
+        auto padded=std::make_shared<RenderFrame>(*f);padded->records.emplace_back();++padded->total;
+        padded->normals.resize(padded->total*3);view.setFrame(padded);
+        compareImages(spatial,view.grabFramebuffer(),"BVH order vs source order");
+    }
     void editorPackedDisplayDrawsWhatFloatsDraw() {
         // The same frames as a .vgs and as a .mint, under each modifier: what the worker decides
         // per splat (purge, prune, erase, Remove green over a despill) reaches the packed shader
@@ -261,6 +293,26 @@ private slots:
         for (const auto &[name,stack]:displayStacks()) {
             if (!stack.isEmpty() && stack.front().type==ModifierType::Erase) continue; // its picks are the synthetic capture's
             compareDisplay(path,{0.,.5,.99,1.01,2.37},stack,"capture, "+name);
+            if (QTest::currentTestFailed()) return;
+        }
+    }
+    void bakedLightingPackedDisplayMatchesFloats() {
+        QTemporaryDir dir;const auto paths=writeDisplayCaptures(dir.path(),true);QCOMPARE(paths.size(),2);
+        for (const auto &path:paths) for (bool recalculate:{false,true}) for (bool shadows:{false,true}) {
+            Modifier light;light.type=ModifierType::Lighting;light.id=Project::newId();light.lightingPreset=4;light.recalculateNormals=recalculate;light.selfShadows=shadows;
+            compareDisplay(path,{0.,.05,.07,.13},{light},QFileInfo(path).suffix()+QString(", recalculate %1, shadows %2").arg(recalculate).arg(shadows));
+            if (QTest::currentTestFailed()) return;
+        }
+    }
+    void bakedLightingPackedDisplayKeepsSourceMotion() {
+        QTemporaryDir dir;const auto paths=writeDisplayCaptures(dir.path(),true);QVERIFY(!paths.isEmpty());
+        Project source;source.asset=paths.front();source.out=3./25;source.modifiers.clear();
+        Modifier motion;motion.id=Project::newId();motion.type=ModifierType::AnimateTransform;Transform end;
+        end.position={.2f,.1f,0};end.rotation={10,45,20};end.scale={1.2f,1.2f,1.2f};motion.animation.setKey(0,{});motion.animation.setKey(3,end);source.modifiers={motion};
+        const auto moving=dir.filePath("moving.vgs");exportCaptureFile(source,moving);
+        for (bool recalculate:{false,true}) {
+            Modifier light;light.type=ModifierType::Lighting;light.id=Project::newId();light.lightingPreset=4;light.recalculateNormals=recalculate;light.selfShadows=true;
+            compareDisplay(moving,{0.,.05,.07,.11},{light},QString("moving, recalculate %1").arg(recalculate));
             if (QTest::currentTestFailed()) return;
         }
     }

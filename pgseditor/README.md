@@ -143,7 +143,7 @@ variables) point, by default the FoundationStereo export in `3dgs2mesh` and SMNF
 
 ## MCP
 
-**Self shadows** in the lighting controls lets the capture's Gaussians shadow each other.
+**Self shadows**, with an Off/On selector in the lighting controls, lets the capture's Gaussians shadow each other.
 Both editors share the same opacity-aware ray calculation. It is off by default and saved
 in the project. Removed splats do not cast; 100% self-illumination still shows captured colour.
 Enabling it adds rendering work, especially while playing an animated capture in VGS Editor.

@@ -17,7 +17,9 @@ public:
     // Eight slots per source record, in the same enabled-light order as the shader.
     std::vector<float> evaluate(const QVector<PresetLight> &,const QMatrix4x4 &model) const;
     // Stackless preorder BVH for the OpenGL 3.3 vertex shader: two texels per node,
-    // four per Gaussian, leaves padded to eight records. CPU evaluate is the reference.
+    // four per Gaussian. lo.w is the escape index or negative leaf size, hi.w
+    // is the first record of the leaf. The last two inverse rows' w slots
+    // carry the forward and inverse permutations for spatially coherent rays.
     void gpuBuffers(std::vector<float> &nodes,std::vector<float> &splats) const;
     QVector3D extent() const;
 private:

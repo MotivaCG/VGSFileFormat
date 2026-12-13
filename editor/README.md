@@ -490,27 +490,45 @@ its own metadata/processing preset scope, sharing the same folder as the editor.
 Loading a metadata preset does not modify capture or crop transforms.
 
 **Lighting modifier** previews the capture under Original, Drive 1, Drive 2, Horror or Sun,
-using the same preset definitions as PGS Editor. Original adds no light. Self-illumination
+using the same preset definitions as PGS Editor. New modifiers default to Drive 1.
+Original adds no light. Self-illumination
 runs from 0% (fully lit) to 100% (captured colour). Lights do not change exported RGB.
 The last enabled Lighting modifier supplies the rig and normal settings for the full timeline.
-F12 adds it; the existing modifier shortcuts keep their assignments.
+F12 adds it from the final Preview group, in olive green; the existing modifier shortcuts
+keep their assignments.
+Turn every sets seconds per full turn (10 by default, 0 Still), with clockwise or
+counterclockwise direction and separate play/pause and stop icons. Stop returns the rig to
+its initial pose. The lights' clock
+works with the capture paused and keeps its current pose when speed or direction changes.
+The project stores the speed and direction; opening it leaves the lights stopped.
+Self shadows uses an Off/On selector, and Normals offers Use stored/Recalculate.
 
-Stored normals are used unless Recalculate normals is checked; missing normals are generated
-with Fine quality. Smoothing defaults to 4 cm and 20 passes and retains both the observed
-surface direction and boundary anchors. Bake normals prepares the full source on a background
-thread and persists normal fields under the application's cache directory. Completed chunks
-survive cancellation. Source identity, calculation version and smoothing settings identify a
+Lights have the same viewport icons as PGS Editor. Numeric labels support click-to-type and
+drag-to-adjust; typed values are applied on Enter or when leaving the field.
+
+Bake normals generates missing normals or recalculates them with Fine quality. Smoothing
+defaults to 4 cm and 20 passes and retains both the observed surface direction and boundary
+anchors. The timeline's Bake cache also prepares the full source's normal field when Lighting
+needs it. Playback and scrubbing use finished bakes, stored normals or captured colour as
+available. Completed chunks survive cancellation. Source identity, calculation version and smoothing settings identify a
 bake; changing the preset, self-illumination or self shadows keeps it. The field is generated
 on the source before cleaning and transforms, then carried by the same source records during
 preview and VGS/PLY export (with Write normals enabled). The source file remains unchanged.
+The panel reports complete and partial bakes. VGS/MINT playback retains packed GPU evaluation
+under Lighting: chunk-local baked normals upload once per chunk and rotate on the GPU.
+Live self shadows still add their own playback cost.
 Recalculating a lossy bones-and-tracks VGS is not supported; its stored normals can be previewed.
 
 **Self shadows**, off by default, is available in both editors. Rays through the capture's
 anisotropic Gaussians attenuate each light according to opacity; invisible or removed splats
 do not cast. The vertex shader traverses a stackless BVH, retained for static captures while
-lights turn; animated frames rebuild its geometry. A CPU implementation checks the calculation.
+lights turn. Animated frames refit its bounds in parallel when the chunk's record IDs are
+stable. When every record is present, nearby receivers are processed together, then drawn
+in the original depth order. During packed playback with live shadows, the editor sorts
+each new frame before drawing it to avoid tracing the previous frame again.
+A CPU implementation checks the calculation.
 This is an inspection aid with additional playback cost. It affects direct light, so Original
-and 100% self-illumination still show captured colour. The checkbox is saved with the project.
+and 100% self-illumination still show captured colour. The selection is saved with the project.
 
 **Normals** stores every splat's outward surface normal in the exported `.vgs`, for renderers
 that light splats (FORMAT.md, Normals): *Yes* (the default) or *No*; the capture panel says
@@ -549,7 +567,9 @@ one before only for this last step; the export took no longer. Version 4 retains
 surface estimate as 20% of each smoothing pass's combined weight, with neighbours and temporal
 anchors providing the rest. The 4 cm radius and 20 passes remain: denoising still reduces local
 variation, while the observation term prevents repeated averaging from flattening curves and
-changing their direction when a new chunk samples the same surface differently. Earlier
+changing their direction when a new chunk samples the same surface differently. Version 5
+weights a temporal anchor by the length of the accumulated vote. Where opposite sides
+of a thin surface meet, cancelling normals have correspondingly less influence. Earlier
 normal fields are recomputed on re-export rather than reused.
 
 The estimate itself draws each camera's footprints into one buffer, eight pixels at a time

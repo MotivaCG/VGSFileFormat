@@ -36,6 +36,7 @@
 #include <mutex>
 #include <optional>
 #include <thread>
+#include <utility>
 #include <cstring>
 
 // The point and splat shaders share everything from colour (base + SH) to modifiers and the
@@ -76,12 +77,14 @@ uniform bool hasNormals;
 uniform bool useSelfShadows;
 uniform samplerBuffer selfShadowNodes;
 uniform samplerBuffer selfShadowSplats;
+uniform bool spatialOrder;
 uniform int selfShadowNodeCount;
 uniform mat4 shadowToCapture;
+uniform mat4 shadowFromRecord;
 uniform float shadowBias;
 float shadowVisibility(vec3 normal,int light) {
     vec3 offset=mat3(shadowToCapture)*normal*shadowBias;
-    vec3 origin=position+offset;
+    vec3 origin=(shadowFromRecord*vec4(position,1)).xyz+offset;
     vec3 ray=lightPosition[light].w>0.5 ? mat3(shadowToCapture)*(-normalize(lightPosition[light].xyz))
         : (shadowToCapture*vec4(lightPosition[light].xyz,1)).xyz-origin;
     float rayLength=length(ray);if(rayLength<1e-8) return 1.0;ray/=rayLength;
@@ -96,10 +99,11 @@ float shadowVisibility(vec3 normal,int light) {
             else {float a=(lo[axis]-origin[axis])/ray[axis],b=(hi[axis]-origin[axis])/ray[axis];begin=max(begin,min(a,b));finish=min(finish,max(a,b));}
         }
         hit=hit && finish>=begin;
-        if(!hit) {node=int(lo.w);continue;}
-        if(hi.w==0.0) {++node;continue;}
-        int first=int(hi.w)-1;
-        for(int i=0;i<8 && visibility>0.02;++i) {
+        if(lo.w>0.0) {node=hit ? node+1 : int(lo.w);continue;}
+        ++node;
+        if(!hit) continue;
+        int first=int(hi.w),count=-int(lo.w);
+        for(int i=0;i<count && visibility>0.02;++i) {
             int base=(first+i)*4;vec4 centre=texelFetch(selfShadowSplats,base);
             if(centre.w<2.0/255.0) continue;
             vec4 r0=texelFetch(selfShadowSplats,base+1);if(r0.w==sourceId) continue;
@@ -108,19 +112,24 @@ float shadowVisibility(vec3 normal,int light) {
             vec3 v=vec3(dot(r0.xyz,ray),dot(r1,ray),dot(r2,ray));float length2=dot(v,v);if(length2<1e-20) continue;
             float t=-dot(o,v)/length2;if(t<=bias || t>=end) continue;
             vec3 p=o+v*t;float distance=dot(p,p);if(distance>12.25) continue;
-            float alpha=centre.w*exp(-0.5*distance);if(alpha>=2.0/255.0) visibility*=1.0-min(alpha,0.995);
+            float alpha=centre.w*exp(-0.5*distance);
+            if(alpha>=2.0/255.0) visibility*=1.0-min(alpha,0.995)*smoothstep(bias,2.0*bias,t);
         }
-        node=int(lo.w);
     }
     return visibility;
 }
 vec3 toLinear(vec3 c) { return mix(c/12.92,pow((c+0.055)/1.055,vec3(2.4)),greaterThan(c,vec3(0.04045))); }
 vec3 toSrgb(vec3 c) { return mix(c*12.92,1.055*pow(c,vec3(1.0/2.4))-0.055,greaterThan(c,vec3(0.0031308))); }
 vec3 lit(vec3 c) {
-    if(lightCount==0) return c;
+    if(lightCount==0 || selfIllumination>=1.0) return c;
     vec3 world=(model*vec4(position,1)).xyz;
     vec3 n=hasNormals ? texelFetch(normalData,int(sourceId)).xyz : vec3(0);
-    n=dot(n,n)>1e-12 ? normalize(transpose(inverse(mat3(model)))*n) : vec3(0); // none: no direct light
+#ifdef VGS_PACKED_LIGHTING
+    n+=2.0*cross(vgsNormalRotation.xyz,cross(vgsNormalRotation.xyz,n)+vgsNormalRotation.w*n);
+#endif
+    // A cold or incomplete bake can leave records with no usable normal.
+    if (dot(n,n)<=1e-12) return c;
+    n=normalize(transpose(inverse(mat3(model)))*n);
     vec3 light=vec3(0);
     for(int i=0;i<8;++i) {
         if(i>=lightCount) break;
@@ -131,7 +140,8 @@ vec3 lit(vec3 c) {
             // Unreal's window: to nothing at the light's range.
             if(lightColour[i].a>0.0) {float r=d2/(lightColour[i].a*lightColour[i].a);float w=clamp(1.0-r*r,0.0,1.0);attenuation*=w*w;}
         }
-        float visibility=useSelfShadows && dot(n,l)>0.0 ? shadowVisibility(n,i) : 1.0;
+        if(attenuation<=0.0 || dot(n,l)<=0.0 || !any(greaterThan(lightColour[i].rgb,vec3(0)))) continue;
+        float visibility=useSelfShadows ? shadowVisibility(n,i) : 1.0;
         light+=lightColour[i].rgb*(attenuation*visibility*max(dot(n,l),0.0));
     }
     return clamp(toSrgb(toLinear(c)*mix(light,vec3(1),selfIllumination)),0.0,1.0);
@@ -227,7 +237,6 @@ void main() {
 static const char *splatInputs = R"GLSL(
 #version 330 core
 layout(location=0) in vec2 corner;
-layout(location=1) in uint record;
 uniform samplerBuffer splatData;
 vec3 position; vec3 color; float sourceId; float modifierVisibility;
 )GLSL";
@@ -247,6 +256,11 @@ mat3 rotationMatrix(vec4 q) { // xyzw
 }
 void main() {
     projectedAxes=vec4(0);
+    int record=gl_VertexID;
+#ifdef VGS_LIGHTING
+    // Trace neighbouring receivers together so their rays share BVH nodes.
+    if(spatialOrder) record=int(texelFetch(selfShadowSplats,record*4+2).w);
+#endif
     int base=int(record)*4;
     vec4 a=texelFetch(splatData,base), q=texelFetch(splatData,base+1), s=texelFetch(splatData,base+2), c=texelFetch(splatData,base+3);
     position=a.xyz; sourceId=s.w; color=c.rgb; modifierVisibility=c.a;
@@ -308,10 +322,11 @@ layout(location=0) in vec3 position;
 layout(location=1) in vec3 normal;
 layout(location=2) in vec2 texcoord;
 uniform mat4 model, view, projection;
+uniform mat3 meshNormalMatrix;
 out vec3 worldPosition, worldNormal;
 out vec2 uv;
 void main() {
-    worldPosition=(model*vec4(position,1)).xyz;worldNormal=mat3(model)*normal;uv=texcoord;
+    worldPosition=(model*vec4(position,1)).xyz;worldNormal=meshNormalMatrix*normal;uv=texcoord;
     gl_Position=projection*view*vec4(worldPosition,1);
 }
 )GLSL";
@@ -371,10 +386,14 @@ static const char *projectedSplatVertex=R"GLSL(
 layout(location=0) in vec2 corner;
 layout(location=1) in uint record;
 uniform samplerBuffer projectedData;
+uniform samplerBuffer shadowOrder;
+uniform bool spatialOrder;
 out vec4 rgba;
 out vec2 uv;
 void main() {
-    int base=int(record)*3;
+    // Undo the spatial permutation before compositing in camera depth order.
+    int slot=spatialOrder ? int(texelFetch(shadowOrder,int(record)*4+3).w) : int(record);
+    int base=slot*3;
     vec4 centre=texelFetch(projectedData,base),axes=texelFetch(projectedData,base+1);
     gl_Position=centre+vec4(corner.x*axes.xy+corner.y*axes.zw,0,0);
     rgba=texelFetch(projectedData,base+2);uv=corner;
@@ -386,6 +405,7 @@ void main() {
 // only the shared tables' basis changes, computed on the worker (packedchunk.cpp). The SH
 // coefficients are summed from the static and temporal codebooks the same way.
 static const char *packedRecord = R"GLSL(
+vec4 vgsNormalRotation=vec4(0,0,0,1);
 uniform usamplerBuffer vgsSplatA, vgsSplatB, vgsSplatC, vgsPosSample, vgsRotSample, vgsPosTerms, vgsRotTerms, vgsShStaticIdx, vgsShTemporalIdx, vgsVisibility;
 uniform samplerBuffer vgsShBooks, vgsBasis, vgsLuts, vgsColours;
 // The editor's frames: what its modifiers made of each splat (0 none, else 1 + 254 x the
@@ -459,6 +479,7 @@ void fetchRecord(int index, out vec4 a, out vec4 q, out vec4 s, out vec4 c) {
         else {residual*=inversesqrt(n2); r=vec4(residual.w*base.xyz+base.w*residual.xyz+cross(residual.xyz,base.xyz),residual.w*base.w-dot(residual.xyz,base.xyz));}
     }
     q=r/max(length(r),1e-20);
+    vgsNormalRotation=q;
     vec3 sh0=vec3(texelFetch(vgsLuts,int(C.w&255u)).g,texelFetch(vgsLuts,int((C.w>>8)&255u)).g,texelFetch(vgsLuts,int((C.w>>16)&255u)).g);
     float opacity=0.0;
     for(int k=0;k<5;++k) {
@@ -721,7 +742,7 @@ void Viewport::cleanup() {
     makeCurrent();
     pointShader_.reset(); gridShader_.reset(); splatShader_.reset();splatPrepareShader_.reset();
     if (splatPackedShader_) {glDeleteBuffers(GLsizei(packedBuffers_.size()),packedBuffers_.data());glDeleteTextures(GLsizei(packedTextures_.size()),packedTextures_.data());}
-    splatPackedShader_.reset();packedBuffers_={};packedTextures_={};uploadedPackedChunk_.reset();uploadedPackedBasis_.reset();uploadedPackedExtras_.reset();drawnPacked_.reset();drawnPackedSerial_=0;
+    splatPackedShader_.reset();packedBuffers_={};packedTextures_={};uploadedPackedChunk_.reset();uploadedPackedBasis_.reset();uploadedPackedExtras_.reset();uploadedPackedNormals_.reset();drawnPacked_.reset();drawnPackedSerial_=0;
     glDeleteVertexArrays(1,&splatPrepareVao_);glDeleteBuffers(1,&projectedBuffer_);glDeleteTextures(1,&projectedTexture_);
     glDeleteBuffers(1,&blendSourceBuffer_);glDeleteTextures(1,&blendSourceTexture_);glDeleteBuffers(1,&blendIndexBuffer_);glDeleteTextures(1,&blendIndexTexture_);uploadedBlendSources_.reset();
     glDeleteVertexArrays(1,&splatVao_); glDeleteBuffers(1,&cornerBuffer_); glDeleteBuffers(1,&orderBuffer_);
@@ -765,12 +786,11 @@ void Viewport::initializeGL() {
         }
         return true;
     };
-    // Lit, the floats' shaders light each record (lit()); the packed one never is.
+    // Both float and packed records can be lit during the prepare pass.
     const QByteArray shading=(lighting_ ? QByteArray("#define VGS_LIGHTING\n") : QByteArray())+recordShading;
     const QByteArray pointVertex = QByteArray(pointInputs)+shading+pointMain;
     QByteArray prepareInputs(splatInputs);
     prepareInputs.replace("layout(location=0) in vec2 corner;","const vec2 corner=vec2(0);");
-    prepareInputs.replace("layout(location=1) in uint record;","#define record uint(gl_VertexID)");
     const QByteArray splatVertex = prepareInputs+shading+splatMain;
     if (lighting_) {
         if (!build(meshShader_,meshVertex,meshFragment)) return;
@@ -793,7 +813,8 @@ void Viewport::initializeGL() {
         // that cannot build it plays the floats way.
         const QByteArray fetch="vec4 a=texelFetch(splatData,base), q=texelFetch(splatData,base+1), s=texelFetch(splatData,base+2), c=texelFetch(splatData,base+3);";
         const QByteArray shFetch="result+=basis[k]*texelFetch(shData,int(sourceId)*shCoefficients+k).rgb;";
-        QByteArray packedVertex=prepareInputs+packedRecord+recordShading+splatMain;
+        const QByteArray packedLighting=lighting_ ? QByteArray("#define VGS_LIGHTING\n#define VGS_PACKED_LIGHTING\n") : QByteArray();
+        QByteArray packedVertex=prepareInputs+packedLighting+packedRecord+recordShading+splatMain;
         if (packedVertex.contains(fetch) && packedVertex.contains(shFetch)) {
             packedVertex.replace(fetch,"vec4 a,q,s,c; fetchRecord(int(record),a,q,s,c);");
             packedVertex.replace(shFetch,"result+=basis[k]*recordSh(int(sourceId),k);");
@@ -1051,6 +1072,7 @@ void Viewport::paintGL() {
                 glBindBuffer(GL_TEXTURE_BUFFER,normalBuffer_);
                 glBufferData(GL_TEXTURE_BUFFER,has ? GLsizeiptr(frame_->normals.size()*sizeof(float)) : GLsizeiptr(sizeof(none)),has ? frame_->normals.data() : none,GL_STREAM_DRAW);
                 glBindTexture(GL_TEXTURE_BUFFER,normalTexture_);glTexBuffer(GL_TEXTURE_BUFFER,GL_RGB32F,normalBuffer_);
+                uploadedPackedNormals_.reset();
             }
             frameDirty_ = false;
             uploadMs_ = timer.nsecsElapsed()/1e6;
@@ -1135,11 +1157,17 @@ void Viewport::paintGL() {
         shader->setUniformValue("blendSh",blendSh);shader->setUniformValue("blendIndices",3);
         shader->setUniformValue("blendEndCount",blendSh ? int(blend.sources->endCount) : 0);shader->setUniformValue("blendFraction",blend.fraction);
         glActiveTexture(GL_TEXTURE3);glBindTexture(GL_TEXTURE_BUFFER,blendIndexTexture_);
-        if (lighting_ && !packedFrame) {
-            updateSelfShadows(recordModel,modifiers);
-            setLightUniforms(shader,recordModel);
-            shader->setUniformValue("normalData",4);shader->setUniformValue("hasNormals",!frame_->normals.empty());
-            glActiveTexture(GL_TEXTURE4);glBindTexture(GL_TEXTURE_BUFFER,normalTexture_);
+        if (lighting_) {
+            const auto normals=drawn ? drawn->localNormals : std::shared_ptr<const std::vector<float>>();
+            const int normalUnit=packedFrame ? 18 : 4;
+            if (normals && uploadedPackedNormals_.lock()!=normals) {
+                glBindBuffer(GL_TEXTURE_BUFFER,normalBuffer_);glBufferData(GL_TEXTURE_BUFFER,GLsizeiptr(normals->size()*sizeof(float)),normals->data(),GL_STREAM_DRAW);
+                glActiveTexture(GL_TEXTURE18);glBindTexture(GL_TEXTURE_BUFFER,normalTexture_);glTexBuffer(GL_TEXTURE_BUFFER,GL_RGB32F,normalBuffer_);uploadedPackedNormals_=normals;
+            }
+            updateSelfShadows(model,modifiers,packedFrame ? drawnPacked_.get() : frame_.get(),packedFrame);
+            setLightUniforms(shader,recordModel,packedFrame,drawn ? QMatrix4x4(drawn->motion).transposed() : QMatrix4x4());
+            shader->setUniformValue("normalData",normalUnit);shader->setUniformValue("hasNormals",packedFrame ? bool(normals) : !frame_->normals.empty());
+            glActiveTexture(GLenum(GL_TEXTURE0+normalUnit));glBindTexture(GL_TEXTURE_BUFFER,normalTexture_);
         }
         glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_BUFFER,blendSh ? blendSourceTexture_ : shTexture_);
         if (splats) {
@@ -1182,13 +1210,18 @@ void Viewport::paintGL() {
             shader->setUniformValue("viewportPixels", size);
             shader->setUniformValue("orthographic", camera_.orthographic && camera_.preset!=ViewPreset::Free);
             // A baked capture is plain 3DGS: it is no longer drawn with the compensation.
-            double bake=0;for (const auto &m:modifiers_) if (m.active() && m.type==ModifierType::BakeAntialiasing) bake=std::max(bake,m.bakeSize());
+            // A mutable Qt iterator would detach the shared stack on every
+            // paint and make setModifiers invalidate shadows on the next tick.
+            double bake=0;for (const auto &m:std::as_const(modifiers_)) if (m.active() && m.type==ModifierType::BakeAntialiasing) bake=std::max(bake,m.bakeSize());
             const float modelScale=float(std::cbrt(std::abs(double(model.determinant())))); // affine: the 3x3 block's
             shader->setUniformValue("antialiased", splatAntialiasing_ && bake<=0);
             shader->setUniformValue("bakeSize", float(bake)/std::max(modelScale,1e-6f));
             const bool measureGpu=qEnvironmentVariableIsSet("PLAYBACK_GPU_TIMING");GLuint queries[2]={};
             if (measureGpu) {glGenQueries(2,queries);glBeginQuery(GL_TIME_ELAPSED,queries[0]);}
             const size_t prepared = drawn ? size_t(drawn->chunk->splats) : frame_->points.size();
+            const bool spatial=lighting_ && selfShadows_ && lit() && selfIllumination_<1.f &&
+                selfShadowMaskValid_ && shadowPrimitiveUpload_.size()==prepared*16;
+            if (lighting_) shader->setUniformValue("spatialOrder",spatial);
             glBindBuffer(GL_TRANSFORM_FEEDBACK_BUFFER,projectedBuffer_);
             glBufferData(GL_TRANSFORM_FEEDBACK_BUFFER,GLsizeiptr(std::max<size_t>(1,prepared)*12*sizeof(float)),nullptr,GL_STREAM_DRAW);
             glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER,0,projectedBuffer_);
@@ -1199,6 +1232,8 @@ void Viewport::paintGL() {
             shader->release();splatShader_->bind();
             glBindTexture(GL_TEXTURE_BUFFER,projectedTexture_);glTexBuffer(GL_TEXTURE_BUFFER,GL_RGBA32F,projectedBuffer_);
             splatShader_->setUniformValue("projectedData",2);
+            splatShader_->setUniformValue("spatialOrder",spatial);
+            splatShader_->setUniformValue("shadowOrder",spatial ? (packedFrame ? 20 : 6) : 2);
             // Premultiplied, back to front; tested against the floor but leaving no depth behind.
             glEnable(GL_BLEND); glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
             glDepthMask(GL_FALSE);
@@ -1298,7 +1333,6 @@ void Viewport::paintGL() {
     }
 }
 void Viewport::setFrame(FramePtr frame) {
-    selfShadowGeometryDirty_=selfShadowMaskDirty_=true;
     ++frameRevision_;
     if (!frame) setGhost(false);
     if (!frame) setTransformMode(TransformMode::None);
@@ -1312,7 +1346,7 @@ bool Viewport::packedFits(const PackedChunk &c) const {
     gl->glGetIntegerv(GL_MAX_TEXTURE_BUFFER_SIZE,&texels);gl->glGetIntegerv(GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS,&units);
     const size_t largest=std::max({size_t(c.splats),c.positionSamples.size()/2,c.positionTerms.size()/2,c.rotationTerms.size(),
         c.rotationSamples.size(),c.shStatic.size(),c.books.size()/4,size_t(basisLayout(c).total)});
-    return units>=18 && largest<=size_t(texels) && c.splats<uint64_t(std::numeric_limits<int>::max());
+    return units>=(lighting_ ? 21 : 18) && largest<=size_t(texels) && c.splats<uint64_t(std::numeric_limits<int>::max());
 }
 const PackedFrame *Viewport::preparePacked(QOpenGLShaderProgram *shader,const QMatrix4x4 &modelView) {
     auto depthAxisMoved=[&](const QMatrix4x4 &from) {
@@ -1331,8 +1365,10 @@ const PackedFrame *Viewport::preparePacked(QOpenGLShaderProgram *shader,const QM
             }
         while (!packedRequests_.empty() && packedRequests_.front().first<=drawnPackedSerial_) packedRequests_.pop_front();
     }
-    if (!drawnPacked_) {
-        // The first frame has nothing to show meanwhile: sorted here, once.
+    // When tracing shadows an extra paint of the previous frame is much more
+    // expensive than sorting the new one here. Keep asynchronous camera sorts.
+    const bool traceShadows=selfShadows_ && lit() && selfIllumination_<1.f && !frame_->records.empty();
+    if (!drawnPacked_ || (traceShadows && drawnPackedSerial_!=frameSerial_)) {
         sortBackToFront(*frame_,modelView,splatDepths_,splatOrder_);uploadOrder();
         drawnPacked_=frame_;drawnPackedSerial_=frameSerial_;sortedView_=modelView;packedRequests_.clear();
     }
@@ -1916,7 +1952,7 @@ void Viewport::applyEditableTransform(const Transform &transform) {
     else { transform_ = transform; emit transformEdited(transform); }
     update();
 }
-void Viewport::setCrop(const CropVolume &crop) { crop_ = crop; visibleSplatsDirty_=true; if (cpuFiltered_) frameDirty_=true; update(); }
+void Viewport::setCrop(const CropVolume &crop) { crop_ = crop; visibleSplatsDirty_=true; selfShadowGeometryDirty_=true; if (cpuFiltered_) frameDirty_=true; update(); }
 // The same QVector data is the same stack: the viewport holds a reference to it, so any
 // edit of the caller's copy detaches that copy and arrives here as different data.
 void Viewport::setModifiers(const QVector<Modifier> &modifiers) {
@@ -2312,27 +2348,31 @@ void Viewport::setLights(const QVector<ViewLight> &lights,float selfIllumination
     lights_=lights;selfIllumination_=std::clamp(selfIllumination,0.f,1.f);update();
 }
 void Viewport::setSelfShadows(bool enabled) {if (selfShadows_==enabled) return;selfShadows_=enabled;selfShadowMaskDirty_=true;update();}
-void Viewport::updateSelfShadows(const QMatrix4x4 &model,const CompiledModifiers &modifiers) {
-    if (!selfShadows_ || !lit() || selfIllumination_>=1.f || !frame_ || frame_->records.empty()) return;
-    if (selfShadowModel_!=model) selfShadowGeometryDirty_=selfShadowMaskDirty_=true;
+void Viewport::updateSelfShadows(const QMatrix4x4 &model,const CompiledModifiers &modifiers,const RenderFrame *geometry,bool packed) {
+    if (!selfShadows_ || !lit() || selfIllumination_>=1.f || !geometry || geometry->records.empty()) return;
+    // The sort worker may still be displaying the previous frame, then swap to
+    // the new order between setFrame calls. Match the BVH to the actual draw.
+    const quint64 serial=packed ? drawnPackedSerial_ : frameSerial_;
+    if (selfShadowSerial_!=serial || selfShadowModel_!=model) selfShadowGeometryDirty_=selfShadowMaskDirty_=true;
     if (!selfShadowScene_) {selfShadowScene_=std::make_unique<SplatSelfShadow>();selfShadowGeometryDirty_=selfShadowMaskDirty_=true;}
     if (!selfShadowGeometryDirty_ && selfShadowMaskValid_) {selfShadowMaskDirty_=false;return;}
-    if (selfShadowGeometryDirty_) {selfShadowScene_->build(*frame_,model,modifiers);selfShadowGeometryDirty_=false;selfShadowMaskDirty_=true;selfShadowModel_=model;}
+    if (selfShadowGeometryDirty_) {selfShadowScene_->build(*geometry,model,modifiers);selfShadowGeometryDirty_=false;selfShadowMaskDirty_=true;selfShadowModel_=model;selfShadowSerial_=serial;}
     if (!selfShadowMaskDirty_) return;
-    std::vector<float> nodes,primitives;selfShadowScene_->gpuBuffers(nodes,primitives);selfShadowNodes_=int(nodes.size()/8);selfShadowExtent_=selfShadowScene_->extent();
+    auto &nodes=shadowNodeUpload_,&primitives=shadowPrimitiveUpload_;
+    selfShadowScene_->gpuBuffers(nodes,primitives);selfShadowNodes_=int(nodes.size()/8);selfShadowExtent_=selfShadowScene_->extent();
     GLint maximum=0;glGetIntegerv(GL_MAX_TEXTURE_BUFFER_SIZE,&maximum);selfShadowMaskValid_=!nodes.empty() && nodes.size()/4<=size_t(maximum) && primitives.size()/4<=size_t(maximum);
     if (selfShadowMaskValid_) {
         glBindBuffer(GL_TEXTURE_BUFFER,selfShadowBuffer_);glBufferData(GL_TEXTURE_BUFFER,GLsizeiptr(nodes.size()*sizeof(float)),nodes.data(),GL_STREAM_DRAW);
-        glActiveTexture(GL_TEXTURE5);glBindTexture(GL_TEXTURE_BUFFER,selfShadowTexture_);glTexBuffer(GL_TEXTURE_BUFFER,GL_RGBA32F,selfShadowBuffer_);glActiveTexture(GL_TEXTURE0);
+        glActiveTexture(packed ? GL_TEXTURE19 : GL_TEXTURE5);glBindTexture(GL_TEXTURE_BUFFER,selfShadowTexture_);glTexBuffer(GL_TEXTURE_BUFFER,GL_RGBA32F,selfShadowBuffer_);glActiveTexture(GL_TEXTURE0);
         glBindBuffer(GL_TEXTURE_BUFFER,selfShadowPrimitiveBuffer_);glBufferData(GL_TEXTURE_BUFFER,GLsizeiptr(primitives.size()*sizeof(float)),primitives.data(),GL_STREAM_DRAW);
-        glActiveTexture(GL_TEXTURE6);glBindTexture(GL_TEXTURE_BUFFER,selfShadowPrimitiveTexture_);glTexBuffer(GL_TEXTURE_BUFFER,GL_RGBA32F,selfShadowPrimitiveBuffer_);glActiveTexture(GL_TEXTURE0);
+        glActiveTexture(packed ? GL_TEXTURE20 : GL_TEXTURE6);glBindTexture(GL_TEXTURE_BUFFER,selfShadowPrimitiveTexture_);glTexBuffer(GL_TEXTURE_BUFFER,GL_RGBA32F,selfShadowPrimitiveBuffer_);glActiveTexture(GL_TEXTURE0);
     }
     selfShadowMaskDirty_=false;
 }
 bool Viewport::lit() const {
     return lighting_ && std::any_of(lights_.cbegin(),lights_.cend(),[](const ViewLight &l) {return l.enabled;});
 }
-void Viewport::setLightUniforms(QOpenGLShaderProgram *shader,const QMatrix4x4 &model) {
+void Viewport::setLightUniforms(QOpenGLShaderProgram *shader,const QMatrix4x4 &model,bool packed,const QMatrix4x4 &fromRecord) {
     QVector4D position[8],colour[8];int count=0;
     for (const auto &l:lights_) {
         if (!l.enabled || count==8) continue;
@@ -2349,9 +2389,10 @@ void Viewport::setLightUniforms(QOpenGLShaderProgram *shader,const QMatrix4x4 &m
     shader->setUniformValue("selfIllumination",selfIllumination_);
     if (shader->uniformLocation("useSelfShadows")>=0) {
         shader->setUniformValue("useSelfShadows",selfShadows_ && selfShadowMaskValid_ && selfIllumination_<1.f);
-        shader->setUniformValue("selfShadowNodes",5);shader->setUniformValue("selfShadowSplats",6);shader->setUniformValue("selfShadowNodeCount",selfShadowNodes_);
-        shader->setUniformValue("shadowToCapture",model.inverted());shader->setUniformValue("shadowBias",std::clamp(model.mapVector(selfShadowExtent_).length()*.0015f,.002f,.02f));
-        glActiveTexture(GL_TEXTURE5);glBindTexture(GL_TEXTURE_BUFFER,selfShadowTexture_);glActiveTexture(GL_TEXTURE6);glBindTexture(GL_TEXTURE_BUFFER,selfShadowPrimitiveTexture_);glActiveTexture(GL_TEXTURE0);
+        shader->setUniformValue("selfShadowNodes",packed ? 19 : 5);shader->setUniformValue("selfShadowSplats",packed ? 20 : 6);shader->setUniformValue("selfShadowNodeCount",selfShadowNodes_);
+        const auto geometryModel=selfShadowScene_ ? selfShadowModel_ : model;
+        shader->setUniformValue("shadowToCapture",geometryModel.inverted());shader->setUniformValue("shadowFromRecord",fromRecord);shader->setUniformValue("shadowBias",std::clamp(geometryModel.mapVector(selfShadowExtent_).length()*.0015f,.002f,.02f));
+        glActiveTexture(packed ? GL_TEXTURE19 : GL_TEXTURE5);glBindTexture(GL_TEXTURE_BUFFER,selfShadowTexture_);glActiveTexture(packed ? GL_TEXTURE20 : GL_TEXTURE6);glBindTexture(GL_TEXTURE_BUFFER,selfShadowPrimitiveTexture_);glActiveTexture(GL_TEXTURE0);
     }
 }
 void Viewport::setGizmoTarget(const std::optional<Transform> &target) {
@@ -2485,6 +2526,7 @@ void Viewport::drawMesh(const QMatrix4x4 &projection,const QMatrix4x4 &view,cons
     }
     glEnable(GL_DEPTH_TEST);glDepthMask(GL_TRUE);glDisable(GL_BLEND);
     meshShader_->bind();
+    meshShader_->setUniformValue("meshNormalMatrix",model.normalMatrix());
     meshShader_->setUniformValue("model",model);meshShader_->setUniformValue("view",view);meshShader_->setUniformValue("projection",projection);
     meshShader_->setUniformValue("eye",view.inverted().map(QVector3D(0,0,0)));
     meshShader_->setUniformValue("textured",meshTextured_ && meshShowsTexture_);meshShader_->setUniformValue("albedo",0);

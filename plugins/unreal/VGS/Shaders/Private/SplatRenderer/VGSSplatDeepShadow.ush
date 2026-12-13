@@ -26,7 +26,12 @@ float VGSSampleDeepShadow(Texture2D Atlas, SamplerState AtlasSampler, Texture2D 
 	const float3 L = float3(dot(Delta, X), dot(Delta, Y), dot(Delta, Z));
 	const float2 UV = float2(L.x / Extent.x, -L.y / Extent.y) * 0.5f + 0.5f;
 	if (any(UV <= 0.0f) || any(UV >= 1.0f) || L.z - Bias <= -Extent.z) return 1.0f;
-	const float H = saturate(((L.z - Bias) / Extent.z + 1.0f) * 0.5f) * 64.0f;
+	const float Receiver = ((L.z - Bias) / Extent.z + 1.0f) * 0.5f;
+	const float H = saturate(Receiver) * 64.0f;
+	// A hard nearest-depth gate can switch a dense surface from fully lit to
+	// opaque for an arbitrarily small step. Ramp over one shadow texel in world
+	// space, capped at half a depth bin. Keep the receiver unclamped past the grid.
+	const float ContactWidth = min(0.5f / 64.0f, max(Extent.x, Extent.y) / (Resolution * Extent.z));
 	const int Layer = min(int(H), 63);
 	const float F = H >= 64.0f ? 1.0f : frac(H);
 	const float Radius = max(Penumbra * max(L.z + Extent.z, 0.0f), 0.0f);
@@ -39,10 +44,11 @@ float VGSSampleDeepShadow(Texture2D Atlas, SamplerState AtlasSampler, Texture2D 
 		if (any(P <= 0.0f) || any(P >= 1.0f)) { Result += 1.0f; continue; }
 		const float2 NearestUV = (float2(0, 8) + clamp(P, 0.5f / Resolution, 1.0f - 0.5f / Resolution)) / float2(8, 9);
 		const float Nearest = Texture2DSampleLevel(Atlas, AtlasSampler, NearestUV, 0).r;
-		if (((L.z - Bias) / Extent.z + 1.0f) * 0.5f <= Nearest) { Result += 1.0f; continue; }
+		if (Receiver <= Nearest) { Result += 1.0f; continue; }
 		const float A = VGSSampleDeepLayer(Atlas, AtlasSampler, P, Layer - 1, Resolution);
 		const float B = VGSSampleDeepLayer(Atlas, AtlasSampler, P, Layer, Resolution);
-		Result += exp(lerp(log(max(A, 1e-7f)), log(max(B, 1e-7f)), F));
+		const float Transmission = exp(lerp(log(max(A, 1e-7f)), log(max(B, 1e-7f)), F));
+		Result += lerp(1.0f, Transmission, smoothstep(0.0f, ContactWidth, Receiver - Nearest));
 	}
 	return Result * 0.25f;
 }

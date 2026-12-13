@@ -68,6 +68,8 @@ HEADERS += $$PWD/rangeslider.h $$PWD/exportcapture.h $$PWD/dependencies/mint/min
 
 SOURCES += $$PWD/nativeexport.cpp $$PWD/gaussiannormals.cpp $$PWD/normalrigs.cpp
 HEADERS += $$PWD/nativeexport.h $$PWD/gaussiannormals.h
+SOURCES += $$PWD/mainwindowlighting.cpp $$PWD/lightingnormals.cpp $$PWD/lightpresets.cpp $$PWD/splatselfshadow.cpp
+HEADERS += $$PWD/lightingnormals.h $$PWD/lightpresets.h $$PWD/splatselfshadow.h $$PWD/editortransport.h $$PWD/spinscrubber.h
 
 SOURCES += $$PWD/modifiers.cpp $$PWD/audiomix.cpp
 HEADERS += $$PWD/audiomix.h

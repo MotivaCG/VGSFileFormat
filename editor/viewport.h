@@ -405,6 +405,7 @@ private:
     std::weak_ptr<const PackedChunk> uploadedPackedChunk_;
     std::weak_ptr<const PackedFrame> uploadedPackedBasis_;
     std::weak_ptr<const PackedFrame> uploadedPackedExtras_;
+    std::weak_ptr<const std::vector<float>> uploadedPackedNormals_;
     bool packedFailureReported_ = false, lastPaintPacked_ = false;
     // The frame to draw this paint, sorted, with its textures and uniforms in place; null when
     // there is none yet.
@@ -444,11 +445,13 @@ private:
     bool selfShadows_=false,selfShadowGeometryDirty_=true,selfShadowMaskDirty_=true,selfShadowMaskValid_=false;
     GLuint selfShadowBuffer_=0,selfShadowTexture_=0,selfShadowPrimitiveBuffer_=0,selfShadowPrimitiveTexture_=0;
     int selfShadowNodes_=0;
+    std::vector<float> shadowNodeUpload_,shadowPrimitiveUpload_;
+    quint64 selfShadowSerial_=0;
     QVector3D selfShadowExtent_;
     QMatrix4x4 selfShadowModel_;
     std::unique_ptr<class SplatSelfShadow> selfShadowScene_;
-    void updateSelfShadows(const QMatrix4x4 &model,const CompiledModifiers &);
-    void setLightUniforms(QOpenGLShaderProgram *shader, const QMatrix4x4 &model);
+    void updateSelfShadows(const QMatrix4x4 &model,const CompiledModifiers &,const RenderFrame *geometry,bool packed);
+    void setLightUniforms(QOpenGLShaderProgram *shader, const QMatrix4x4 &model,bool packed=false,const QMatrix4x4 &fromRecord=QMatrix4x4());
     int lightAt(const QPointF &screen) const;
     void drawLightIcons(QPainter &painter);
     bool lightIcons_ = true;

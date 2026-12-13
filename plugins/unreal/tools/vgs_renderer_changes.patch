@@ -66,7 +66,7 @@
  struct FPackedShadedVGSSplatData
 --- a/VGS/Shaders/Private/SplatRenderer/VGSSplatDeepShadow.ush
 +++ b/VGS/Shaders/Private/SplatRenderer/VGSSplatDeepShadow.ush
-@@ -0,0 +1,48 @@
+@@ -0,0 +1,54 @@
 +// VGS: used by the shipped Light Function material. The prefix atlas represents
 +// transmittance up to each of 64 depth-bin boundaries, rather than a whole column.
 +#pragma once
@@ -95,7 +95,12 @@
 +	const float3 L = float3(dot(Delta, X), dot(Delta, Y), dot(Delta, Z));
 +	const float2 UV = float2(L.x / Extent.x, -L.y / Extent.y) * 0.5f + 0.5f;
 +	if (any(UV <= 0.0f) || any(UV >= 1.0f) || L.z - Bias <= -Extent.z) return 1.0f;
-+	const float H = saturate(((L.z - Bias) / Extent.z + 1.0f) * 0.5f) * 64.0f;
++	const float Receiver = ((L.z - Bias) / Extent.z + 1.0f) * 0.5f;
++	const float H = saturate(Receiver) * 64.0f;
++	// A hard nearest-depth gate can switch a dense surface from fully lit to
++	// opaque for an arbitrarily small step. Ramp over one shadow texel in world
++	// space, capped at half a depth bin. Keep the receiver unclamped past the grid.
++	const float ContactWidth = min(0.5f / 64.0f, max(Extent.x, Extent.y) / (Resolution * Extent.z));
 +	const int Layer = min(int(H), 63);
 +	const float F = H >= 64.0f ? 1.0f : frac(H);
 +	const float Radius = max(Penumbra * max(L.z + Extent.z, 0.0f), 0.0f);
@@ -108,16 +113,17 @@
 +		if (any(P <= 0.0f) || any(P >= 1.0f)) { Result += 1.0f; continue; }
 +		const float2 NearestUV = (float2(0, 8) + clamp(P, 0.5f / Resolution, 1.0f - 0.5f / Resolution)) / float2(8, 9);
 +		const float Nearest = Texture2DSampleLevel(Atlas, AtlasSampler, NearestUV, 0).r;
-+		if (((L.z - Bias) / Extent.z + 1.0f) * 0.5f <= Nearest) { Result += 1.0f; continue; }
++		if (Receiver <= Nearest) { Result += 1.0f; continue; }
 +		const float A = VGSSampleDeepLayer(Atlas, AtlasSampler, P, Layer - 1, Resolution);
 +		const float B = VGSSampleDeepLayer(Atlas, AtlasSampler, P, Layer, Resolution);
-+		Result += exp(lerp(log(max(A, 1e-7f)), log(max(B, 1e-7f)), F));
++		const float Transmission = exp(lerp(log(max(A, 1e-7f)), log(max(B, 1e-7f)), F));
++		Result += lerp(1.0f, Transmission, smoothstep(0.0f, ContactWidth, Receiver - Nearest));
 +	}
 +	return Result * 0.25f;
 +}
 --- a/VGS/Shaders/Private/SplatRenderer/VGSSplatGBuffer.usf
 +++ b/VGS/Shaders/Private/SplatRenderer/VGSSplatGBuffer.usf
-@@ -0,0 +1,412 @@
+@@ -0,0 +1,413 @@
 +// VGS: not Epic's. Writes a lit capture into Unreal's GBuffer, after the base pass and before
 +// lighting, as an opaque Default Lit surface: every light, the shadows other objects cast on
 +// it, the skylight, Lumen, ambient occlusion and fog then reach it as they reach a mesh.
@@ -158,6 +164,7 @@
 +#include "/Engine/Private/Random.ush"
 +#include "/Engine/Private/DeferredShadingCommon.ush"
 +#include "/Engine/Private/VelocityCommon.ush"
++#include "VGSSplatSurfaceMoments.ush"
 +
 +#if VGS_SUBSTRATE_MATERIAL
 +#if SUBSTRATE_BASE_PASS_MRT_OUTPUT_COUNT != 3
@@ -209,11 +216,10 @@
 +// The weighted mean of the splats' normals: x, y and z each averaged, then normalised. (Not x
 +// and y with z made up from them, which lost z's sign and pulled every average towards the
 +// camera.) Normals that cancel out leave the one facing the camera.
-+float3 VGSPixelViewNormal(int2 Pixel, float4 Moments)
++float4 VGSPixelViewNormal(int2 Pixel, float4 Moments)
 +{
 +	const float3 Sum = float3(Moments.gb, NormalZTexture.Load(int3(Pixel, 0)).r);
-+	const float Length2 = dot(Sum, Sum);
-+	return Length2 > 1e-12f ? Sum * rsqrt(Length2) : float3(0.0f, 0.0f, -1.0f);
++	return VGSResolveNormalMoment(Sum, 1.0f - Moments.a);
 +}
 +
 +// The normal averaged with the neighbours' on the same surface: one splat's normal is noisy
@@ -222,8 +228,9 @@
 +// lie in depth (or to the local plane), so the average does not cross a silhouette, and by
 +// default by how alike their normal is, so that a fold or an arm over the torso is not averaged
 +// away (r.VGSSplat.Lit.NormalSmoothing.Mode).
-+float3 VGSSmoothedViewNormal(int2 PixelXY, float3 Normal, float Depth)
++float3 VGSSmoothedViewNormal(int2 PixelXY, float4 Centre, float Depth)
 +{
++	const float3 Normal = Centre.xyz;
 +	// The radius on screen at this depth, so the capture is smoothed alike near and far.
 +	const float Radius = min(NormalSmoothing * View.ViewToClip[0][0] * 0.5f * View.ViewSizeAndInvSize.x / max(Depth, 1.0f), 24.0f);
 +	if (Radius < 1.0f)
@@ -255,7 +262,7 @@
 +		// A step larger than the tolerance is a silhouette, not a slope.
 +		Slope = float2(abs(Dx) < 4.0f * Tolerance ? Dx : 0.0f, abs(Dy) < 4.0f * Tolerance ? Dy : 0.0f) / float(Baseline);
 +	}
-+	float3 Sum = Normal;
++	float3 Sum = Normal * Centre.w;
 +	for (int y = -2; y <= 2; ++y)
 +	{
 +		for (int x = -2; x <= 2; ++x)
@@ -275,19 +282,18 @@
 +			const float Expected = Depth + dot(Slope, float2(Tap - PixelXY));
 +			const float DepthWeight = saturate(1.0f - abs(TapDepth - Expected) / Tolerance);
 +			const float Distance2 = float(x * x + y * y);
-+			const float3 TapNormal = VGSPixelViewNormal(Tap, Moments);
++			const float4 TapNormal = VGSPixelViewNormal(Tap, Moments);
 +			float NormalWeight = 1.0f;
 +			if ((SmoothingMode & 2u) != 0u)
 +			{
 +				// 1 alike, about a half at 30 degrees apart, nearly nothing past 60.
-+				const float Alike = saturate(dot(TapNormal, Normal));
-+				NormalWeight = Alike * Alike * Alike * Alike;
++				NormalWeight = VGSNormalAgreement(Normal, Centre.w, TapNormal.xyz);
 +			}
-+			const float Weight = Coverage * DepthWeight * NormalWeight * exp(-0.5f * Distance2 / 2.0f);
-+			Sum += TapNormal * Weight;
++			const float Weight = Coverage * TapNormal.w * DepthWeight * NormalWeight * exp(-0.5f * Distance2 / 2.0f);
++			Sum += TapNormal.xyz * Weight;
 +		}
 +	}
-+	return normalize(Sum);
++	return dot(Sum, Sum) > 1e-12f ? normalize(Sum) : Normal;
 +}
 +
 +float3 VGSWorkingColorSpaceToSRGB(float3 Color)
@@ -409,10 +415,11 @@
 +	// splat above an individual alpha threshold can select a hidden/back layer and
 +	// creates discontinuous receiver depths (circular self-shadow acne).
 +	const float Depth = Moments.r * InvSurfaceCoverage * ExpectedDepthScale;
-+	float3 ViewNormal = VGSPixelViewNormal(Pixel.xy, Moments);
++	const float4 CentreNormal = VGSPixelViewNormal(Pixel.xy, Moments);
++	float3 ViewNormal = CentreNormal.xyz;
 +	if (NormalSmoothing > 0.0f)
 +	{
-+		ViewNormal = VGSSmoothedViewNormal(int2(SvPosition.xy), ViewNormal, Depth);
++		ViewNormal = VGSSmoothedViewNormal(int2(SvPosition.xy), CentreNormal, Depth);
 +	}
 +	const float3 WorldNormal = normalize(mul(ViewNormal, (float3x3)View.ViewToTranslatedWorld));
 +
@@ -795,7 +802,7 @@
  }
 --- a/VGS/Shaders/Private/SplatRenderer/VGSSplatLightShadow.usf
 +++ b/VGS/Shaders/Private/SplatRenderer/VGSSplatLightShadow.usf
-@@ -0,0 +1,170 @@
+@@ -0,0 +1,175 @@
 +// VGS: optical depth in 64 light-space bins, followed by a prefix scan. The
 +// resulting transmittance is sampled at the receiver depth by a UE Light Function.
 +#include "/Engine/Private/Common.ush"
@@ -937,11 +944,16 @@
 +	const float Alpha = min(Opacity * exp(-0.5f * dot(Q, Q)), 0.995f);
 +	if (Alpha < 1.0f / 255.0f) discard;
 +	const float NormalizedDepth = saturate((Depth / GridExtent.z + 1.0f) * 0.5f);
-+	const uint Layer = min(uint(NormalizedDepth * 64.0f), 63u);
++	// Deposit between bin centres. Crossing a boundary used to transfer all optical
++	// depth at once. Round only one share so the final prefix is exactly conserved.
++	const float Bin = clamp(NormalizedDepth * 64.0f - 0.5f, 0.0f, 63.0f);
++	const uint Layer = uint(Bin);
 +	InterlockedMin(NearestDepth[uint(Position.y) * uint(GridResolution) + uint(Position.x)], asuint(NormalizedDepth));
 +	const uint Index = (Layer * uint(GridResolution) + uint(Position.y)) * uint(GridResolution) + uint(Position.x);
 +	const uint Tau = uint(round(-log(1.0f - Alpha) * OpticalDepthScale));
-+	InterlockedAdd(OpticalDepth[Index], Tau);
++	const uint NextTau = uint(round(frac(Bin) * float(Tau)));
++	if (Tau > NextTau) InterlockedAdd(OpticalDepth[Index], Tau - NextTau);
++	if (NextTau > 0u) InterlockedAdd(OpticalDepth[Index + uint(GridResolution) * uint(GridResolution)], NextTau);
 +}
 +#endif
 +
@@ -1570,9 +1582,27 @@
 +#include "/Engine/Private/VertexFactoryDefaultInterface.ush"
 --- a/VGS/Shaders/Private/SplatRenderer/VGSSplatSurfaceMoments.ush
 +++ b/VGS/Shaders/Private/SplatRenderer/VGSSplatSurfaceMoments.ush
-@@ -0,0 +1,17 @@
+@@ -0,0 +1,35 @@
 +// VGS: normal confidence filters the numerator, never visibility of deeper layers.
 +#pragma once
++
++// Keep the length lost by normalisation. A covered pixel can still have no reliable
++// direction (back faces, or opposing grazing normals). It must not cast a full vote
++// for the camera-facing fallback in its neighbours' bilateral filter.
++float4 VGSResolveNormalMoment(float3 Sum, float Coverage)
++{
++	const float Length2 = dot(Sum, Sum);
++	const float InvLength = rsqrt(max(Length2, 1e-12f));
++	const float Confidence = saturate(Length2 * InvLength / max(Coverage, 1e-4f));
++	return float4(Length2 > 1e-12f ? Sum * InvLength : float3(0, 0, -1), Confidence);
++}
++
++float VGSNormalAgreement(float3 Centre, float Confidence, float3 Tap)
++{
++	const float Alike = saturate(dot(Centre, Tap));
++	// With no reliable centre, let nearby samples at the same depth fill the gap.
++	return lerp(1.0f, Alike * Alike * Alike * Alike, smoothstep(0.0f, 0.25f, Confidence));
++}
 +
 +float VGSNormalVisibilityWeight(float3 Normal, float3 ViewRay)
 +{
@@ -1590,7 +1620,7 @@
 +}
 --- a/VGS/Shaders/Private/SplatRenderer/VGSSplatSurfaceMomentsTest.usf
 +++ b/VGS/Shaders/Private/SplatRenderer/VGSSplatSurfaceMomentsTest.usf
-@@ -0,0 +1,15 @@
+@@ -0,0 +1,27 @@
 +// Development regression: the real lit moments, blended through faint front/back layers.
 +#include "/Engine/Public/Platform.ush"
 +#include "VGSSplatSurfaceMoments.ush"
@@ -1600,6 +1630,18 @@
 +	out float4 Color : SV_Target0, out float4 Moments : SV_Target1, out float4 NormalAndMotion : SV_Target2)
 +{
 +	const bool Front = TestLayer == 0u;
++	if (Position.x < 1.0f)
++	{
++		// Isolate the filter inputs in the first column of the same readback.
++		const float4 Missing = VGSResolveNormalMoment(float3(0, 0, 0), 1.0f);
++		const float4 Weak = VGSResolveNormalMoment(float3(0.01f, 0, 0), 0.5f);
++		const float4 Valid = VGSResolveNormalMoment(float3(0, 0, -0.5f), 0.5f);
++		Color = Front ? float4(Missing.w, Weak.w, Valid.w, 1) : 0;
++		Moments = Front ? float4(VGSNormalAgreement(Missing.xyz, Missing.w, Weak.xyz),
++			VGSNormalAgreement(Valid.xyz, Valid.w, Weak.xyz), 0, 1) : 0;
++		NormalAndMotion = 0;
++		return;
++	}
 +	const float Alpha = 0.05f;
 +	Color = Alpha;
 +	const float3 Normal = float3(0, 0, Front ? -1.0f : 1.0f);
@@ -2207,7 +2249,7 @@
 +#endif
 --- a/VGS/Source/VGSSplatRenderer/Private/Tests/VGSSplatSurfaceMomentsTests.cpp
 +++ b/VGS/Source/VGSSplatRenderer/Private/Tests/VGSSplatSurfaceMomentsTests.cpp
-@@ -0,0 +1,87 @@
+@@ -0,0 +1,92 @@
 +// VGS: exercises the production normal-moment writer and hardware UNDER blending.
 +#include "CoreTypes.h"
 +#if WITH_DEV_AUTOMATION_TESTS
@@ -2238,8 +2280,8 @@
 +
 +bool FVGSSplatSurfaceMomentsTest::RunTest(const FString&)
 +{
-+	TArray<FLinearColor> Values;
-+	ENQUEUE_RENDER_COMMAND(VGSSplatTestSurfaceMoments)([&Values](FRHICommandListImmediate& RHICmdList)
++	TArray<FLinearColor> Values, Filter;
++	ENQUEUE_RENDER_COMMAND(VGSSplatTestSurfaceMoments)([&Values, &Filter](FRHICommandListImmediate& RHICmdList)
 +	{
 +		FRDGBuilder Graph(RHICmdList);
 +		FRDGTextureRef Targets[3];
@@ -2279,11 +2321,16 @@
 +			int32 Pitch = 0;
 +			const auto* Pixels = static_cast<const FFloat16Color*>(Readback->Lock(Pitch));
 +			Values.Add(Pixels[2 * Pitch + 2].GetFloats());
++			Filter.Add(Pixels[2 * Pitch].GetFloats());
 +			Readback->Unlock();
 +		}
 +	});
 +	FlushRenderingCommands();
 +	if (!TestEqual(TEXT("Three GPU targets read back"), Values.Num(), 3)) return false;
++	TestTrue(TEXT("Normal confidence reflects agreement relative to coverage"),
++		Filter[0].R == 0 && FMath::IsNearlyEqual(Filter[0].G, 0.02f, 0.0001f) && Filter[0].B > 0.999f);
++	TestTrue(TEXT("An unsupported centre accepts neighbours, a reliable fold rejects them"),
++		Filter[1].R > 0.999f && Filter[1].G < 0.001f);
 +	TestTrue(TEXT("Depth and normal targets preserve color transmittance"),
 +		FMath::IsNearlyEqual(Values[0].A, Values[1].A, 0.0005f) && FMath::IsNearlyEqual(Values[0].A, Values[2].A, 0.0005f));
 +	TestTrue(TEXT("Back layers cannot reverse the front surface normal"), Values[2].R < -0.01f);
@@ -2596,7 +2643,7 @@
  }
 --- a/VGS/Source/VGSSplatRenderer/Private/VGSSplatLightShadow.cpp
 +++ b/VGS/Source/VGSSplatRenderer/Private/VGSSplatLightShadow.cpp
-@@ -0,0 +1,311 @@
+@@ -0,0 +1,313 @@
 +// VGS: depth-resolved splat shadows, consumed by a Light Function before lighting.
 +#include "VGSSplatLightShadow.h"
 +#include "VGSSplatRenderPipeline.h"
@@ -2875,7 +2922,7 @@
 +		if (!Readback.IsReady()) return;
 +		int32 Pitch = 0;
 +		const FFloat16* Pixels = static_cast<const FFloat16*>(Readback.Lock(Pitch));
-+		for (int32 Layer : {0, 31, 63}) Values.Add(Pixels[((Layer / 8) * 8 + 4) * Pitch + (Layer % 8) * 8 + 4].GetFloat());
++		for (int32 Layer : {0, 31, 63, 7, 8}) Values.Add(Pixels[((Layer / 8) * 8 + 4) * Pitch + (Layer % 8) * 8 + 4].GetFloat());
 +		Values.Add(Pixels[68 * Pitch + 4].GetFloat());
 +		Readback.Unlock();
 +
@@ -2896,14 +2943,16 @@
 +		Readback.Unlock();
 +	});
 +	FlushRenderingCommands();
-+	if (!TestEqual(TEXT("GPU samples available"), Values.Num(), 5)) return false;
++	if (!TestEqual(TEXT("GPU samples available"), Values.Num(), 7)) return false;
 +	const double Falloff = FMath::Exp(-0.5 * (0.125 * 0.125 * 2) / (0.2 * 0.2 + 0.015625));
 +	const float Front = float(FMath::Pow(1.0 - 0.05 * Falloff, 20));
 +	TestTrue(TEXT("Nothing before the first caster"), FMath::IsNearlyEqual(Values[0], 1.0f, 0.001f));
 +	TestTrue(TEXT("Faint front layers shadow a receiver before the strong back layer"), FMath::IsNearlyEqual(Values[1], Front, 0.002f));
 +	TestTrue(TEXT("Back layer only affects receivers behind it"), FMath::IsNearlyEqual(Values[2], Front * float(1.0 - 0.2 * Falloff), 0.002f));
-+	TestTrue(TEXT("Nearest depth preserves the front surface"), FMath::IsNearlyEqual(Values[3], 0.125f, 0.001f));
-+	TestTrue(TEXT("Shadow inset moves the own map's caster inward in world units"), FMath::IsNearlyEqual(Values[4], 0.25f, 0.001f));
++	TestTrue(TEXT("At a bin boundary each side receives half the optical depth"),
++		FMath::IsNearlyEqual(Values[3], FMath::Sqrt(Front), 0.002f) && FMath::IsNearlyEqual(Values[4], Front, 0.002f));
++	TestTrue(TEXT("Nearest depth preserves the front surface"), FMath::IsNearlyEqual(Values[5], 0.125f, 0.001f));
++	TestTrue(TEXT("Shadow inset moves the own map's caster inward in world units"), FMath::IsNearlyEqual(Values[6], 0.25f, 0.001f));
 +	AddInfo(FString::Printf(TEXT("Depth transmittance before/middle/after: %.6f %.6f %.6f (middle reference %.6f)"), Values[0], Values[1], Values[2], Front));
 +	return true;
 +}

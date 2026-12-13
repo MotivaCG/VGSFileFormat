@@ -125,12 +125,12 @@ std::function<bool(int,const std::vector<uint8_t> &,std::vector<uint8_t> &)> Cap
 }
 namespace {
 size_t frameBufferBytes(const RenderFrame &f) {
-    return sizeof(RenderFrame)+f.records.capacity()*sizeof(Splat)+f.active.capacity()+f.points.capacity()*sizeof(PointVertex)+f.sh.capacity()*sizeof(float);
+    return sizeof(RenderFrame)+f.records.capacity()*sizeof(Splat)+f.active.capacity()+f.points.capacity()*sizeof(PointVertex)+(f.sh.capacity()+f.normals.capacity())*sizeof(float);
 }
 }
 size_t renderFrameBytes(const RenderFrame &frame) {
     size_t bytes=frameBufferBytes(frame);
-    if (const auto &p=frame.packed) bytes+=(p->basis.capacity()+p->positions.capacity())*sizeof(float)+p->alive.capacity();
+    if (const auto &p=frame.packed) bytes+=(p->basis.capacity()+p->positions.capacity()+(p->localNormals ? p->localNormals->capacity() : 0))*sizeof(float)+p->alive.capacity();
     return bytes;
 }
 size_t CaptureWorker::reusableFrameBytes() const {
@@ -225,7 +225,6 @@ void CaptureWorker::prefetchMint(int chunk,bool later) {
     mint_->prefetchChunk(chunk,later);mintPrefetched_={mintPrefetched_[1],chunk};
 }
 bool CaptureWorker::displaysPacked(double time,const Project &project) {
-    if (const auto *l=project.lighting();l && l->lightingPreset!=0) return false;
 #ifndef VGS_VIEWER
     if (!packedDisplay_ || packedDisplayFailed_ || !displaySource_ || !project.previewPlaying || ply_ || project.inMorph(time,info_.fps)) return false;
     const double t=std::clamp(time,0.0,std::max(0.0,info_.duration-1e-7));
@@ -243,7 +242,6 @@ void CaptureWorker::resetDisplaySource() {
 // A frame of setPackedDisplay: its chunk packed (if it is by now; never waited for), the shared
 // tables at its instant, and what the modifiers left of it.
 void CaptureWorker::attachPacked(RenderFrame &out,const Project &project) {
-    if (const auto *l=project.lighting();l && l->lightingPreset!=0) return;
 #ifndef VGS_VIEWER
     // A lossy capture's packed attributes are bones and tracks, which the packed shader does
     // not evaluate: it is drawn the floats way.
@@ -782,13 +780,37 @@ void CaptureWorker::decode(double time, quint64 generation, bool sh,Project proj
 #ifndef VGS_VIEWER
         if (const auto *l=project.lighting();l && (l->lightingPreset!=0 || l->recalculateNormals) && out->chunkIndex!=RenderFrame::MorphChunk) {
             const auto signature=QByteArray::number(l->normalRadius,'g',17)+":"+QByteArray::number(l->normalPasses)+":"+QByteArray::number(l->recalculateNormals);
-            if (!lightingNormals_ || lightingNormalsKey_!=signature) {lightingNormals_=std::make_unique<LightingNormals>(project);lightingNormalsKey_=signature;}
-            try {lightingNormals_->apply(*out,[&](int,const QString &message) {emit normalsProgress(message);return true;});}
-            catch (...) {emit normalsProgress({});throw;}
-            emit normalsProgress({});
+            if (!lightingNormals_ || lightingNormalsKey_!=signature) {lightingNormals_=std::make_unique<LightingNormals>(project);lightingNormalsKey_=signature;lightingNormalsChunk_=size_t(-1);}
+            if (out->packed) {
+                auto packed=std::make_shared<PackedFrame>(*out->packed);
+                packed->localNormals=lightingNormals_->previewLocal(out->chunkIndex,packed->chunk.get());
+                out->packed=std::move(packed);
+                out->normals.clear();
+            } else {
+                lightingNormals_->applyPreview(*out);
+            }
+            if (lightingNormalsChunk_!=out->chunkIndex) {
+                lightingNormalsChunk_=out->chunkIndex;
+                emit normalBakeChanged(LightingNormals::key(project),LightingNormals::bakedChunks(project));
+            }
         }
 #endif
         emit decoded(out,generation);emit decodedRequest(out,generation,request_);
+#ifndef VGS_VIEWER
+        // After publishing the frame, have the next finished normal field ready
+        // before the playhead needs it. Keep at most one field ahead.
+        if (project.previewPlaying && lightingNormals_ && out->chunkIndex!=RenderFrame::MorphChunk) {
+            size_t next=out->chunkIndex+1;
+            if (vgs_) next=followingChunk(out->chunkIndex,project);
+            else if (mint_) {
+                const auto &chunks=mint_->chunks();
+                if (project.loop && (next>=size_t(chunks.size()) ||
+                    (project.out>project.in && chunks[qsizetype(next)].start>project.out)))
+                    next=size_t(mint_->chunkIndexAt(project.in));
+            } else if (project.loop && next>size_t(info_.chunkBoundaries.size())) next=0;
+            if (next<=size_t(info_.chunkBoundaries.size())) lightingNormals_->prefetchBaked(next);
+        }
+#endif
         // Decode the next VGS chunk in small pieces while this one is on screen.
         // Both the viewer and editor use this worker; doing it here keeps a chunk
         // boundary from forcing the next frame to decompress the entire chunk.
@@ -868,7 +890,35 @@ void CaptureWorker::precalculate(Project project,quint64 generation,quint64 requ
         project.previewPlaying=true;
         for (qsizetype i=0;i<std::as_const(project.modifiers).size();++i) if (std::as_const(project.modifiers)[i].showErased) project.modifiers[i].showErased=false;
         const int first=int(std::lround(project.in*info_.fps)),last=int(std::lround(project.playbackEnd(info_.fps)*info_.fps));
-        total=std::max(0,last-first+1);emit cacheProgress(0,total,generation,request);
+        total=std::max(0,last-first+1);
+#ifndef VGS_VIEWER
+        if (const auto *lighting=project.lighting();lighting &&
+            (lighting->recalculateNormals || (lighting->lightingPreset!=0 && !info_.normals.startsWith("Yes")))) {
+            LightingNormals normals(project);
+            int previousPercent=-1;
+            QString previousMessage;
+            auto refreshNormals=[&] {
+                lightingNormals_.reset();
+                emit normalBakeChanged(LightingNormals::key(project),LightingNormals::bakedChunks(project));
+            };
+            try {
+                normals.bake([&](int percent,const QString &message) {
+                    if (cancelCacheRequest_.load()==request) return false;
+                    if (percent!=previousPercent || message!=previousMessage) {
+                        emit cacheNormalsProgress(percent,message,generation,request);
+                        previousPercent=percent;
+                        previousMessage=message;
+                    }
+                    return true;
+                });
+            } catch (...) {
+                refreshNormals();
+                throw;
+            }
+            refreshNormals();
+        }
+#endif
+        emit cacheProgress(0,total,generation,request);
         QElapsedTimer progress;progress.start();
         for (int f=first;f<=last && cancelCacheRequest_.load()!=request;++f) {
             relieveMemoryPressure();

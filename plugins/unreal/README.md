@@ -208,7 +208,10 @@ only its own sources; Epic's plugin, where it is enabled, draws its assets untou
   is a blob as often as a patch of surface), so the GBuffer pass averages it over *Normal
   Smoothing* (2 cm by default; `r.VGSSplat.Lit.NormalSmoothing` overrides it for all) on
   screen, among neighbours at the same depth, so a silhouette is not crossed: without it the
-  capture looks crumpled and specked under coloured lights. With Substrate (its own material
+  capture looks crumpled and specked under coloured lights. The filter uses the length of
+  the accumulated front-facing normals relative to coverage as confidence. A pixel with
+  no supported normal can borrow one from the same depth, but its camera-facing fallback
+  cannot pull other pixels towards the camera. With Substrate (its own material
   buffer, `SUBSTRATE_GBUFFER_FORMAT` 1) the surface is packed as one simple Default Lit slab
   with `PackSubstrateOut`, as the engine's `DebugProbes.usf` stamps its probes, and with
   Substrate's blendable GBuffer through `EncodeGBuffer`. Lighting costs about 0.55 ms a frame at
@@ -223,11 +226,14 @@ only its own sources; Epic's plugin, where it is enabled, draws its assets untou
   them (`r.VGSSplat.Shadow.Method` 0 to 3):
   - *Splat Shadow Map (sun only)*, the default (`VGSSplatLightShadow.cpp/.usf`):
     splats are rasterized once from the sun into 64 light-space depth bins. Optical depth
-    is added atomically, then scanned into cumulative transmittance. The sun's Light Function
+    is split between adjacent bin centres, then scanned into cumulative transmittance.
+    The two integer contributions always sum to the original optical depth. This avoids
+    switching a whole caster between bins as it moves. The sun's Light Function
     samples only up to the receiver's depth, before UE evaluates that light; no SceneColor
     subtraction, reconstructed BRDF or fixed Substrate darkening. Its indirect and emissive
     contributions are preserved by that integration. One extra nearest-depth tile prevents
-    interpolation from shadowing a point ahead of the first actual caster.
+    interpolation from shadowing a point ahead of the first actual caster. Behind that
+    depth, shadowing fades in over one shadow texel, capped at half a depth bin.
     *Self Shadowing* enables reception on Shaded captures, including self-shadow and shadows
     between captures of that renderer. Off excludes their visible pixels, using a mask written
     with the GBuffer's depth test; ordinary UE receivers between casters still receive shadows.

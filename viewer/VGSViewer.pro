@@ -25,6 +25,8 @@ SOURCES += $$PWD/viewermain.cpp $$PWD/viewerwindow.cpp \
     $$VGS_ROOT/core/src/mgscodec.cpp $$VGS_ROOT/core/crypto/vgscrypto.cpp $$VGS_ROOT/core/crypto/tweetnacl.c
 HEADERS += $$PWD/viewerwindow.h $$PWD/viewerversion.h \
     $$EDITOR/viewport.h $$EDITOR/viewcube.h $$EDITOR/rangeslider.h $$EDITOR/audiopreview.h $$EDITOR/captureworker.h $$EDITOR/previewmemory.h
+SOURCES += $$EDITOR/lightpresets.cpp $$EDITOR/splatselfshadow.cpp
+HEADERS += $$EDITOR/lightpresets.h $$EDITOR/splatselfshadow.h
 RESOURCES += $$EDITOR/resources.qrc
 msvc: QMAKE_CXXFLAGS += /utf-8 /bigobj
 win32: LIBS += -lopengl32 -luser32

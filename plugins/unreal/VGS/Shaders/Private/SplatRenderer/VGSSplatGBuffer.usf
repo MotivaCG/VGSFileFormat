@@ -38,6 +38,7 @@
 #include "/Engine/Private/Random.ush"
 #include "/Engine/Private/DeferredShadingCommon.ush"
 #include "/Engine/Private/VelocityCommon.ush"
+#include "VGSSplatSurfaceMoments.ush"
 
 #if VGS_SUBSTRATE_MATERIAL
 #if SUBSTRATE_BASE_PASS_MRT_OUTPUT_COUNT != 3
@@ -89,11 +90,10 @@ float InverseToneCurveLUTEdge;
 // The weighted mean of the splats' normals: x, y and z each averaged, then normalised. (Not x
 // and y with z made up from them, which lost z's sign and pulled every average towards the
 // camera.) Normals that cancel out leave the one facing the camera.
-float3 VGSPixelViewNormal(int2 Pixel, float4 Moments)
+float4 VGSPixelViewNormal(int2 Pixel, float4 Moments)
 {
 	const float3 Sum = float3(Moments.gb, NormalZTexture.Load(int3(Pixel, 0)).r);
-	const float Length2 = dot(Sum, Sum);
-	return Length2 > 1e-12f ? Sum * rsqrt(Length2) : float3(0.0f, 0.0f, -1.0f);
+	return VGSResolveNormalMoment(Sum, 1.0f - Moments.a);
 }
 
 // The normal averaged with the neighbours' on the same surface: one splat's normal is noisy
@@ -102,8 +102,9 @@ float3 VGSPixelViewNormal(int2 Pixel, float4 Moments)
 // lie in depth (or to the local plane), so the average does not cross a silhouette, and by
 // default by how alike their normal is, so that a fold or an arm over the torso is not averaged
 // away (r.VGSSplat.Lit.NormalSmoothing.Mode).
-float3 VGSSmoothedViewNormal(int2 PixelXY, float3 Normal, float Depth)
+float3 VGSSmoothedViewNormal(int2 PixelXY, float4 Centre, float Depth)
 {
+	const float3 Normal = Centre.xyz;
 	// The radius on screen at this depth, so the capture is smoothed alike near and far.
 	const float Radius = min(NormalSmoothing * View.ViewToClip[0][0] * 0.5f * View.ViewSizeAndInvSize.x / max(Depth, 1.0f), 24.0f);
 	if (Radius < 1.0f)
@@ -135,7 +136,7 @@ float3 VGSSmoothedViewNormal(int2 PixelXY, float3 Normal, float Depth)
 		// A step larger than the tolerance is a silhouette, not a slope.
 		Slope = float2(abs(Dx) < 4.0f * Tolerance ? Dx : 0.0f, abs(Dy) < 4.0f * Tolerance ? Dy : 0.0f) / float(Baseline);
 	}
-	float3 Sum = Normal;
+	float3 Sum = Normal * Centre.w;
 	for (int y = -2; y <= 2; ++y)
 	{
 		for (int x = -2; x <= 2; ++x)
@@ -155,19 +156,18 @@ float3 VGSSmoothedViewNormal(int2 PixelXY, float3 Normal, float Depth)
 			const float Expected = Depth + dot(Slope, float2(Tap - PixelXY));
 			const float DepthWeight = saturate(1.0f - abs(TapDepth - Expected) / Tolerance);
 			const float Distance2 = float(x * x + y * y);
-			const float3 TapNormal = VGSPixelViewNormal(Tap, Moments);
+			const float4 TapNormal = VGSPixelViewNormal(Tap, Moments);
 			float NormalWeight = 1.0f;
 			if ((SmoothingMode & 2u) != 0u)
 			{
 				// 1 alike, about a half at 30 degrees apart, nearly nothing past 60.
-				const float Alike = saturate(dot(TapNormal, Normal));
-				NormalWeight = Alike * Alike * Alike * Alike;
+				NormalWeight = VGSNormalAgreement(Normal, Centre.w, TapNormal.xyz);
 			}
-			const float Weight = Coverage * DepthWeight * NormalWeight * exp(-0.5f * Distance2 / 2.0f);
-			Sum += TapNormal * Weight;
+			const float Weight = Coverage * TapNormal.w * DepthWeight * NormalWeight * exp(-0.5f * Distance2 / 2.0f);
+			Sum += TapNormal.xyz * Weight;
 		}
 	}
-	return normalize(Sum);
+	return dot(Sum, Sum) > 1e-12f ? normalize(Sum) : Normal;
 }
 
 float3 VGSWorkingColorSpaceToSRGB(float3 Color)
@@ -289,10 +289,11 @@ void MainPS(
 	// splat above an individual alpha threshold can select a hidden/back layer and
 	// creates discontinuous receiver depths (circular self-shadow acne).
 	const float Depth = Moments.r * InvSurfaceCoverage * ExpectedDepthScale;
-	float3 ViewNormal = VGSPixelViewNormal(Pixel.xy, Moments);
+	const float4 CentreNormal = VGSPixelViewNormal(Pixel.xy, Moments);
+	float3 ViewNormal = CentreNormal.xyz;
 	if (NormalSmoothing > 0.0f)
 	{
-		ViewNormal = VGSSmoothedViewNormal(int2(SvPosition.xy), ViewNormal, Depth);
+		ViewNormal = VGSSmoothedViewNormal(int2(SvPosition.xy), CentreNormal, Depth);
 	}
 	const float3 WorldNormal = normalize(mul(ViewNormal, (float3x3)View.ViewToTranslatedWorld));
 

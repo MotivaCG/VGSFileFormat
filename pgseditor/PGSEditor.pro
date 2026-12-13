@@ -52,6 +52,8 @@ SOURCES += $$EDITOR/viewport.cpp $$EDITOR/viewcube.cpp $$EDITOR/editortheme.cpp 
     $$VGS_ROOT/core/src/mgscodec.cpp $$VGS_ROOT/core/src/vgsencode.cpp $$VGS_ROOT/core/src/vgslossy.cpp $$VGS_ROOT/core/crypto/vgscrypto.cpp \
     $$VGS_ROOT/core/crypto/vgssign.cpp $$VGS_ROOT/core/crypto/tweetnacl.c
 HEADERS += $$EDITOR/viewport.h $$EDITOR/viewcube.h $$EDITOR/captureworker.h
+SOURCES += $$EDITOR/lightingnormals.cpp $$EDITOR/lightpresets.cpp $$EDITOR/splatselfshadow.cpp
+HEADERS += $$EDITOR/lightingnormals.h $$EDITOR/lightpresets.h $$EDITOR/splatselfshadow.h $$EDITOR/editortransport.h $$EDITOR/spinscrubber.h
 RESOURCES += $$EDITOR/resources.qrc
 msvc: QMAKE_CXXFLAGS += /utf-8 /bigobj /openmp
 win32: LIBS += -lopengl32 -luser32

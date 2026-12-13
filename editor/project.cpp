@@ -268,6 +268,8 @@ bool Project::fromJson(const QJsonObject &root,const QString &baseDirectory,Proj
                 m.lightingPreset=int(preset);m.selfIllumination=number(l,"selfIllumination",0,1);
                 m.normalRadius=number(l,"normalRadius",0.001,1);m.normalPasses=int(passes);m.recalculateNormals=l["recalculateNormals"].toBool();
                 if (l.contains("selfShadows")) {valid &= l["selfShadows"].isBool();m.selfShadows=l["selfShadows"].toBool();}
+                if (l.contains("turnSeconds")) m.lightTurnSeconds=number(l,"turnSeconds",0,3600);
+                if (l.contains("clockwise")) {valid &= l["clockwise"].isBool();m.lightClockwise=l["clockwise"].toBool();}
                 valid &= item["timeline"]=="full";
             } else if (item["type"]=="colour") {
                 m.type=ModifierType::Colour;const auto c=item["colour"].toObject();

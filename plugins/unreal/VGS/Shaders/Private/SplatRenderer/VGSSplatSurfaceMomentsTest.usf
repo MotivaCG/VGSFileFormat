@@ -7,6 +7,18 @@ void MainPS(float4 Position : SV_Position,
 	out float4 Color : SV_Target0, out float4 Moments : SV_Target1, out float4 NormalAndMotion : SV_Target2)
 {
 	const bool Front = TestLayer == 0u;
+	if (Position.x < 1.0f)
+	{
+		// Isolate the filter inputs in the first column of the same readback.
+		const float4 Missing = VGSResolveNormalMoment(float3(0, 0, 0), 1.0f);
+		const float4 Weak = VGSResolveNormalMoment(float3(0.01f, 0, 0), 0.5f);
+		const float4 Valid = VGSResolveNormalMoment(float3(0, 0, -0.5f), 0.5f);
+		Color = Front ? float4(Missing.w, Weak.w, Valid.w, 1) : 0;
+		Moments = Front ? float4(VGSNormalAgreement(Missing.xyz, Missing.w, Weak.xyz),
+			VGSNormalAgreement(Valid.xyz, Valid.w, Weak.xyz), 0, 1) : 0;
+		NormalAndMotion = 0;
+		return;
+	}
 	const float Alpha = 0.05f;
 	Color = Alpha;
 	const float3 Normal = float3(0, 0, Front ? -1.0f : 1.0f);
