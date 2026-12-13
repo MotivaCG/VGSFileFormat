@@ -179,7 +179,8 @@ foreach ($engine in $Engines) {
         if (Test-Path $zip) { Remove-Item $zip }
         # tar (bsdtar, in Windows since 1803): Compress-Archive of PowerShell 5 writes "\" in
         # entry names, which other unzippers (and Fab) take as part of the file name.
-        & tar.exe -a -c -f $zip -C (Split-Path $tmp) $name
+        # Named by path: Git's GNU tar, first in PATH under Git Bash, takes "D:" for a host.
+        & (Join-Path $env:SystemRoot "System32\tar.exe") -a -c -f $zip -C (Split-Path $tmp) $name
         if ($LASTEXITCODE -ne 0) { throw "Zipping $name failed." }
         $results += [pscustomobject]@{ Engine = $engine; Plugin = $name; Result = "$check, $([math]::Round((Get-Item $zip).Length / 1MB, 1)) MB: $zip" }
     }

@@ -83,7 +83,10 @@ inline long long writePly(const std::string &path, const vgsdec::Frame &frame,
     const size_t i = static_cast<size_t>(index);
     row.clear();
     row.insert(row.end(), {frame.positions[i * 3], frame.positions[i * 3 + 1],
-                           frame.positions[i * 3 + 2], 0.f, 0.f, 0.f});
+                           frame.positions[i * 3 + 2]});
+    // The capture's normals when it carries them, else zero, as 3DGS tools write.
+    for (int c = 0; c < 3; ++c)
+      row.push_back(frame.normals ? frame.normals[i * 3 + c] : 0.f);
     for (int c = 0; c < 3; ++c)
       row.push_back((frame.colors[i * 3 + c] - 0.5f) / C0);
     for (int c = 0; c < 3; ++c)

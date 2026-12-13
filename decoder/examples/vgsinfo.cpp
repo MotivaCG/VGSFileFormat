@@ -134,6 +134,11 @@ int main(int argc, char **argv) {
     if (capture.hasMetadataJson2())
       std::printf("%-18s %zu bytes\n", "metadata json 2", capture.metadataJson2().size());
 
+    // Normals ride in the chunks, not the header: the first instant tells.
+    const vgsdec::Frame &first = capture.setTime(0.0, false);
+    std::printf("%-18s %s\n", "normals",
+                first.normals ? "yes, for renderers that light splats" : "none");
+
     return 0;
   } catch (const std::exception &e) {
     std::fprintf(stderr, "%s\n", e.what());
