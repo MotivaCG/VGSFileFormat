@@ -141,6 +141,8 @@ public:
     struct ViewMarker {QVector3D world;int number=0;bool paired=false,selected=false,suggested=false;};
     void setViewMarkers(const QVector<ViewMarker> &markers);
     const QVector<ViewMarker> &viewMarkers() const { return viewMarkers_; }
+    // Which of these world points the capture hides from the current view, as a marker there shows.
+    std::vector<bool> hiddenFromView(const std::vector<QVector3D> &worlds) const;
     // Placing markers: a left click that does not drag picks the point under it (pointPicked);
     // dragging still orbits. `hint` says what the click places.
     void setPointPicking(bool picking, const QString &hint = {});
@@ -306,6 +308,12 @@ private:
     bool markerHiddenSplats_ = false, markerHiddenValid_ = false;
     void updateMarkerOcclusion(const QMatrix4x4 &model, const QMatrix4x4 &view, const QMatrix4x4 &viewProjection);
     std::vector<bool> hiddenBySplats(const std::vector<QVector3D> &worlds, const QMatrix4x4 &model, const QMatrix4x4 &view, const QMatrix4x4 &viewProjection) const;
+    // What lies along the rays through these screen points: per ray, each splat it crosses, at
+    // the view depth of its densest point on the ray and with its opacity there, unsorted.
+    // Without splat rendering, each point drawn over the ray, opaque, at its own depth.
+    // Picking and occlusion both ask this, so a point placed on what is seen is not hidden.
+    struct RayHit { float depth, alpha; };
+    std::vector<std::vector<RayHit>> splatsAlong(const std::vector<QPointF> &screens, const QMatrix4x4 &model, const QMatrix4x4 &view, const QMatrix4x4 &viewProjection, bool showRemoved) const;
     QString busyText_;
     bool pointPicking_ = false;
     QString pickHint_;

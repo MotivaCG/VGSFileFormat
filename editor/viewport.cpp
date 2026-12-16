@@ -27,6 +27,7 @@
 #include <QOpenGLFramebufferObject>
 #include <QWheelEvent>
 #include <QtMath>
+#include <QQuaternion>
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -1741,29 +1742,85 @@ void Viewport::updateMarkerOcclusion(const QMatrix4x4 &model, const QMatrix4x4 &
 // Which of these world points the splats in front hide: where what lies in front along the
 // pixel lets less than a third of the light through (points: any point drawn over it).
 std::vector<bool> Viewport::hiddenBySplats(const std::vector<QVector3D> &worlds, const QMatrix4x4 &model, const QMatrix4x4 &view, const QMatrix4x4 &viewProjection) const {
-    const size_t count=worlds.size();std::vector<bool> hidden(count,false);if (!frame_ || !count) return hidden;
-    struct Target {QPointF at;float depth;double light=1;};std::vector<Target> targets(count);
-    for (size_t i=0;i<count;++i) {projectPoint(worlds[i],&targets[i].at);targets[i].depth=-view.map(worlds[i]).z();}
-    auto stack=modifiers_;if (!modifierStack_) {Modifier m;m.crop=crop_;stack={m};}const CompiledModifiers modifiers(stack);
-    const float modelScale=std::cbrt(std::abs(model.determinant()));const bool orthographic=camera_.orthographic && camera_.preset!=ViewPreset::Free;
-    const float tangent=std::tan(qDegreesToRadians(22.5f)),pixelsAtUnitDepth=height()*0.5f/tangent,orthographicPixels=height()*0.5f/std::max(1e-6f,camera_.distance*tangent);
-    for (const auto &point:frame_->points) {
-        const QVector3D p=model.map({point.position[0],point.position[1],point.position[2]});const float depth=-view.map(p).z();if (depth<=0) continue;
-        bool nearer=false;for (const auto &t:targets) nearer|=depth<t.depth-.01f;if (!nearer) continue;
-        if (!keepsPreviewPoint(point,model,modifiers,frame_->greensApplied)) continue;
-        const QVector4D clip=viewProjection*QVector4D(p,1);if (clip.w()<=1e-5f) continue;
-        const float sx=(clip.x()/clip.w()+1)*width()*0.5f,sy=(1-clip.y()/clip.w())*height()*0.5f;
-        float sigma=std::max(pointSize_*0.5f,3.f),opacity=1;
-        if (splats_ && size_t(point.id)<frame_->records.size()) {const auto &r=frame_->records[size_t(point.id)];
-            sigma=std::max(0.7f,std::max({r.scale[0],r.scale[1],r.scale[2]})*modelScale*(orthographic ? orthographicPixels : pixelsAtUnitDepth/depth));opacity=r.color[3];}
-        for (auto &t:targets) {
-            if (depth>=t.depth-.01f) continue;const float dx=sx-float(t.at.x()),dy=sy-float(t.at.y()),d2=dx*dx+dy*dy;
-            if (!splats_) {if (d2<=sigma*sigma) t.light=0;continue;}
-            if (d2>9*sigma*sigma) continue;t.light*=1-std::min(0.99f,opacity*std::exp(-0.5f*d2/(sigma*sigma)));
+    const size_t count=worlds.size();std::vector<bool> hidden(count,false);if (!frame_ || !count || width()<1 || height()<1) return hidden;
+    std::vector<size_t> rayOf(count,size_t(-1));std::vector<QPointF> rays;
+    for (size_t i=0;i<count;++i) {
+        const QVector4D clip=viewProjection*QVector4D(worlds[i],1);if (clip.w()<=1e-5f) continue;
+        rayOf[i]=rays.size();rays.push_back({(clip.x()/clip.w()+1)*width()*0.5,(1-clip.y()/clip.w())*height()*0.5});
+    }
+    const auto along=splatsAlong(rays,model,view,viewProjection,false);
+    for (size_t i=0;i<count;++i) {
+        if (rayOf[i]==size_t(-1)) continue;
+        const float depth=-view.map(worlds[i]).z();double light=1;
+        for (const auto &h:along[rayOf[i]]) if (h.depth<depth-.01f) light*=1-h.alpha;
+        hidden[i]=light<1.0/3;
+    }
+    return hidden;
+}
+std::vector<bool> Viewport::hiddenFromView(const std::vector<QVector3D> &worlds) const {
+    const auto view=viewMatrix();return hiddenBySplats(worlds,transform_.matrix(),view,projectionMatrix()*view);
+}
+std::vector<std::vector<Viewport::RayHit>> Viewport::splatsAlong(const std::vector<QPointF> &screens, const QMatrix4x4 &model, const QMatrix4x4 &view, const QMatrix4x4 &viewProjection, bool showRemoved) const {
+    std::vector<std::vector<RayHit>> hits(screens.size());if (!frame_ || screens.empty() || width()<1 || height()<1) return hits;
+    auto stack = modifiers_; if (!modifierStack_) { Modifier m; m.crop = crop_; stack = {m}; }
+    const CompiledModifiers modifiers(stack);
+    const float modelScale = std::cbrt(std::abs(model.determinant()));
+    const bool orthographic = camera_.orthographic && camera_.preset!=ViewPreset::Free;
+    const float tangent = std::tan(qDegreesToRadians(22.5f)), pixelsAtUnitDepth = height()*0.5f/tangent;
+    const float orthographicPixels = height()*0.5f/std::max(1e-6f,camera_.distance*tangent);
+    // Each ray in the capture's own space, where a splat is its record; the parameter along
+    // it is the same in both spaces, and the view depth grows linearly with it.
+    const QMatrix4x4 toWorld = viewProjection.inverted(), toCapture = model.inverted();
+    struct Ray { QPointF screen; QVector3D origin, direction; float depth0, depthStep; };
+    std::vector<Ray> rays(screens.size());
+    for (size_t k=0;k<screens.size();++k) {
+        const float x = float(screens[k].x()*2/width()-1), y = float(1-screens[k].y()*2/height());
+        const QVector3D o = (toWorld*QVector4D(x,y,-1,1)).toVector3DAffine(), d = ((toWorld*QVector4D(x,y,1,1)).toVector3DAffine()-o).normalized();
+        const float depth = -view.map(o).z();
+        rays[k] = {screens[k],toCapture.map(o),toCapture.mapVector(d),depth,-view.map(o+d).z()-depth};
+    }
+    const bool asSplats = splats_ && !frame_->records.empty();
+    for (const auto &point : pickablePoints()) {
+        const QVector3D centre(point.position[0],point.position[1],point.position[2]), p = model.map(centre);
+        if (!std::isfinite(p.x()) || !std::isfinite(p.y()) || !std::isfinite(p.z())) continue;
+        const QVector4D clip = viewProjection*QVector4D(p,1); if (clip.w()<=1e-5f) continue;
+        const float depth = -view.map(p).z(); if (depth<=0) continue;
+        const float sx = (clip.x()/clip.w()+1)*width()*0.5f, sy = (1-clip.y()/clip.w())*height()*0.5f;
+        if (!asSplats) {
+            const float r = std::max(pointSize_*0.5f,3.f); bool over = false;
+            for (const auto &ray:rays) { const float dx = sx-float(ray.screen.x()), dy = sy-float(ray.screen.y()); over |= dx*dx+dy*dy<=r*r; }
+            if (!over || !keepsPreviewPoint(point,model,modifiers,frame_->greensApplied,showRemoved)) continue;
+            for (size_t k=0;k<rays.size();++k) { const float dx = sx-float(rays[k].screen.x()), dy = sy-float(rays[k].screen.y()); if (dx*dx+dy*dy<=r*r) hits[k].push_back({depth,1}); }
+            continue;
+        }
+        const size_t id = size_t(point.id); if (id>=frame_->records.size()) continue;
+        const auto &record = frame_->records[id];
+        // Cheap rejection on screen first, from the largest axis: nothing beyond can reach a ray.
+        const float pixels = orthographic ? orthographicPixels : pixelsAtUnitDepth/depth;
+        const float reach = 3*std::max(0.7f,std::max({record.scale[0],record.scale[1],record.scale[2]})*modelScale*pixels)+1;
+        bool near = false;
+        for (const auto &ray:rays) { const float dx = sx-float(ray.screen.x()), dy = sy-float(ray.screen.y()); near |= dx*dx+dy*dy<=reach*reach; }
+        if (!near || !keepsPreviewPoint(point,model,modifiers,frame_->greensApplied,showRemoved)) continue;
+        // The splat's own ellipsoid, each axis widened by half a pixel as the renderer's
+        // antialiasing widens it, so a long thin splat stops light only where a ray crosses it.
+        const float widen = 0.5f/std::max(1e-12f,pixels*modelScale);
+        const auto *r = record.rotation; const auto axes = QQuaternion(r[3],r[0],r[1],r[2]).normalized().toRotationMatrix();
+        QVector3D inverse[3];
+        for (int a=0;a<3;++a) inverse[a] = QVector3D(axes(0,a),axes(1,a),axes(2,a))/std::sqrt(record.scale[a]*record.scale[a]+widen*widen);
+        const float opacity = std::min(0.99f,record.color[3]);
+        for (size_t k=0;k<rays.size();++k) {
+            const QVector3D o = rays[k].origin-centre;
+            const QVector3D ol(QVector3D::dotProduct(o,inverse[0]),QVector3D::dotProduct(o,inverse[1]),QVector3D::dotProduct(o,inverse[2]));
+            const QVector3D vl(QVector3D::dotProduct(rays[k].direction,inverse[0]),QVector3D::dotProduct(rays[k].direction,inverse[1]),QVector3D::dotProduct(rays[k].direction,inverse[2]));
+            const float vv = vl.lengthSquared(); if (vv<1e-20f) continue;
+            // Where the ray comes closest to the centre in the splat's units: its densest point.
+            const float t = -QVector3D::dotProduct(ol,vl)/vv; if (t<=0) continue;
+            const float distance = (ol+vl*t).lengthSquared(); if (distance>9) continue;
+            const float alpha = opacity*std::exp(-0.5f*distance); if (alpha<1.f/255) continue;
+            hits[k].push_back({rays[k].depth0+t*rays[k].depthStep,alpha});
         }
     }
-    for (size_t i=0;i<count;++i) hidden[i]=targets[i].light<1.0/3;
-    return hidden;
+    return hits;
 }
 void Viewport::setPointPicking(bool picking, const QString &hint) {
     if (pointPicking_==picking && pickHint_==hint) return;
@@ -1803,40 +1860,32 @@ void Viewport::focusOn(const QVector3D &point) {
 bool Viewport::pickPoint(const QPointF &screen, QVector3D *world) const {
     if (!frame_ || width()<1 || height()<1) return false;
     const auto model = transform_.matrix(), view = viewMatrix(), viewProjection = projectionMatrix()*view;
-    auto stack = modifiers_; if (!modifierStack_) { Modifier m; m.crop = crop_; stack = {m}; }
-    const CompiledModifiers modifiers(stack);
-    const float modelScale = std::cbrt(std::abs(model.determinant()));
-    const bool orthographic = camera_.orthographic && camera_.preset!=ViewPreset::Free;
-    const float tangent = std::tan(qDegreesToRadians(22.5f)), pixelsAtUnitDepth = height()*0.5f/tangent;
-    const float orthographicPixels = height()*0.5f/std::max(1e-6f,camera_.distance*tangent);
-    struct Hit { float depth, alpha; }; std::vector<Hit> hits;
-    for (const auto &point : pickablePoints()) {
-        const QVector3D p = model.map({point.position[0],point.position[1],point.position[2]});
-        if (!std::isfinite(p.x()) || !std::isfinite(p.y()) || !std::isfinite(p.z())) continue;
-        if (!keepsPreviewPoint(point,model,modifiers,frame_->greensApplied,cropEditing_ && crop_.showRemovedInRed)) continue;
-        const QVector4D clip = viewProjection*QVector4D(p,1); if (clip.w()<=1e-5f) continue;
-        const float depth = -view.map(p).z(); if (depth<=0) continue;
-        const float dx = (clip.x()/clip.w()+1)*width()*0.5f-float(screen.x()), dy = (1-clip.y()/clip.w())*height()*0.5f-float(screen.y()), d2 = dx*dx+dy*dy;
-        if (!splats_) { const float r = std::max(pointSize_*0.5f,3.f); if (d2<=r*r) hits.push_back({depth,1}); continue; }
-        // A splat's footprint at this depth, from its largest axis; its opacity falls off with it.
-        const auto &record = frame_->records[size_t(point.id)];
-        const float size = std::max({record.scale[0],record.scale[1],record.scale[2]})*modelScale;
-        const float sigma = std::max(0.7f, size*(orthographic ? orthographicPixels : pixelsAtUnitDepth/depth));
-        if (d2>9*sigma*sigma) continue;
-        const float alpha = std::min(0.99f, record.color[3]*std::exp(-0.5f*d2/(sigma*sigma))); if (alpha<1.f/255) continue;
-        hits.push_back({depth,alpha});
-    }
-    if (hits.empty()) return false;
-    std::sort(hits.begin(),hits.end(),[](const Hit &a,const Hit &b) {return a.depth<b.depth;});
-    // Front to back until half the light is stopped; short of that, the splat that weighs most.
-    float transmittance = 1, picked = hits.front().depth, heaviest = 0;
-    for (const auto &h : hits) {
-        const float weight = h.alpha*transmittance; if (weight>heaviest) { heaviest = weight; picked = h.depth; }
-        transmittance *= 1-h.alpha; if (transmittance<0.5f) { picked = h.depth; break; }
-    }
     QVector3D origin, direction; mouseRay(screen,&origin,&direction);
     const float z0 = -view.map(origin).z(), z1 = -view.map(origin+direction).z(); if (std::abs(z1-z0)<1e-9f) return false;
-    *world = origin + direction*((picked-z0)/(z1-z0)); return true;
+    auto at = [&](float depth) { return origin + direction*((depth-z0)/(z1-z0)); };
+    const bool asSplats = splats_ && !frame_->records.empty();
+    // Rays: the cursor's and a ring 3 px around it, so neither one stray splat nor a gap
+    // between splats decides alone.
+    constexpr int Rays = 7; constexpr float Ring = 3;
+    std::vector<QPointF> screens{screen};
+    if (asSplats) for (int k=0;k<Rays-1;++k) { const float angle = float(k)*float(M_PI)/3; screens.push_back(screen+QPointF(Ring*std::cos(angle),Ring*std::sin(angle))); }
+    auto hits = splatsAlong(screens,model,view,viewProjection,cropEditing_ && crop_.showRemovedInRed);
+    if (!asSplats) {
+        if (hits[0].empty()) return false;
+        *world = at(std::min_element(hits[0].begin(),hits[0].end(),[](const RayHit &a,const RayHit &b) {return a.depth<b.depth;})->depth); return true;
+    }
+    // Each ray, front to back: the depth where half the light is stopped. A ray that stops
+    // less, through faint floaters only, finds no surface rather than the floaters.
+    std::vector<float> depths;
+    for (auto &ray : hits) {
+        std::sort(ray.begin(),ray.end(),[](const RayHit &a,const RayHit &b) {return a.depth<b.depth;});
+        float transmittance = 1;
+        for (const auto &h : ray) { transmittance *= 1-h.alpha; if (transmittance<0.5f) { depths.push_back(h.depth); break; } }
+    }
+    // Most rays must find the surface; their median depth is where it is under the cursor.
+    if (depths.size()*2<=hits.size()) return false;
+    const auto median = depths.begin()+depths.size()/2; std::nth_element(depths.begin(),median,depths.end());
+    *world = at(*median); return true;
 }
 void Viewport::keyReleaseEvent(QKeyEvent *event) {
     if (selectTool_!=SelectTool::None && (event->key()==Qt::Key_Alt || (selectTool_==SelectTool::Paint && (event->key()==Qt::Key_Control || event->key()==Qt::Key_Shift)))) update();

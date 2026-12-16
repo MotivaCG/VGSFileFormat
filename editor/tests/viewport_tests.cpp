@@ -450,6 +450,33 @@ private slots:
         QTest::mouseRelease(&viewport,Qt::RightButton,Qt::NoModifier,{150,100});QVERIFY(viewport.camera().yaw!=before.yaw);
         viewport.setSelectTool(Viewport::SelectTool::None,10);
     }
+    void pickingFollowsTheSplatsOwnShape() {
+        Viewport viewport;viewport.resize(400,300);auto frame=std::make_shared<RenderFrame>();
+        auto add=[&](QVector3D at,QVector3D scale,QQuaternion q,float opacity) {Splat s{};s.position[0]=at.x();s.position[1]=at.y();s.position[2]=at.z();
+            s.rotation[0]=q.x();s.rotation[1]=q.y();s.rotation[2]=q.z();s.rotation[3]=q.scalar();s.scale[0]=scale.x();s.scale[1]=scale.y();s.scale[2]=scale.z();s.color[3]=opacity;s.id=float(frame->records.size());
+            frame->records.push_back(s);frame->active.push_back(1);PointVertex p{};std::copy_n(s.position,3,p.position);p.id=s.id;frame->points.push_back(p);};
+        // A surface, and in front of it a long thin splat that passes near the cursor without
+        // crossing it: it is not under the cursor, however large its longest axis.
+        add({0,0,.5f},{.05f,.05f,.05f},QQuaternion(),.9f);
+        add({0,.1f,1},{1,.005f,.005f},QQuaternion(),.9f);
+        viewport.setFrame(frame);viewport.setSplatRendering(true);
+        Camera camera;camera.target={0,0,0};camera.yaw=0;camera.pitch=0;camera.distance=4;viewport.setCamera(camera);
+        const QPointF centre(200,150);QVector3D point;
+        QVERIFY(viewport.pickPoint(centre,&point));QVERIFY2((point-QVector3D(0,0,.5f)).length()<1e-2f,qPrintable(QString("%1 %2 %3").arg(point.x()).arg(point.y()).arg(point.z())));
+        // A marker placed there shows as seen, not as hidden behind the long splat.
+        QCOMPARE(viewport.hiddenFromView({point}),std::vector<bool>{false});
+        QCOMPARE(viewport.hiddenFromView({QVector3D(0,0,-.5f)}),std::vector<bool>{true});
+        // A tilted sheet whose centre is far from the cursor: the point is where the ray
+        // crosses it, not at the depth of its centre.
+        frame->records.clear();frame->active.clear();frame->points.clear();
+        add({.3f,0,-.3f},{.5f,.5f,.01f},QQuaternion::fromAxisAndAngle(0,1,0,45),.9f);
+        viewport.setFrame(frame);
+        QVERIFY(viewport.pickPoint(centre,&point));QVERIFY2(point.length()<1e-2f,qPrintable(QString("%1 %2 %3").arg(point.x()).arg(point.y()).arg(point.z())));
+        // Faint floaters alone stop too little light to be a surface.
+        frame->records.clear();frame->active.clear();frame->points.clear();
+        add({0,0,.5f},{.05f,.05f,.05f},QQuaternion(),.1f);add({0,0,.3f},{.05f,.05f,.05f},QQuaternion(),.1f);
+        viewport.setFrame(frame);QVERIFY(!viewport.pickPoint(centre,&point));
+    }
     void doubleClickGlidesThePivotToWhatIsSeen() {
         // Two splats on the line of sight: an opaque one in front and one behind it.
         Viewport viewport;viewport.resize(400,300);auto frame=std::make_shared<RenderFrame>();
